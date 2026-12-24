@@ -371,6 +371,18 @@ EOF
     chmod 644 "$tree_a/package/demo/aux.sh"
     h_new=$(run_ext_hash "$tree_a" "$tmp/out-mode")
     assert_ne "$h_a" "$h_new" "package-directory mode change must invalidate hash"
+    local h_mode1
+    h_mode1="$h_new"
+    chmod 664 "$tree_a/package/demo/aux.sh"
+    h_new=$(run_ext_hash "$tree_a" "$tmp/out-mode2")
+    assert_eq "$h_mode1" "$h_new" \
+        "non-executable permission spread must not affect hash"
+    chmod 750 "$tree_a/package/demo/aux.sh"
+    h_new=$(run_ext_hash "$tree_a" "$tmp/out-mode3")
+    assert_eq "$h_a" "$h_new" "owner-executable mode must match 755"
+    chmod 700 "$tree_a/package/demo/aux.sh"
+    h_new=$(run_ext_hash "$tree_a" "$tmp/out-mode4")
+    assert_eq "$h_a" "$h_new" "private executable must match 755"
     chmod 755 "$tree_a/package/demo/aux.sh"
 
     mkdir "$tree_a/package/demo/new-empty-dir"

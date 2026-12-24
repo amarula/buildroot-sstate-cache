@@ -46,7 +46,8 @@ signature from the following inputs:
 
 . The entire package directory tree, recursively: +.mk+ and +.hash+
   recipes, patches, configuration files and package-local assets,
-  including file modes, symbolic links and directory entries
+  including the owner-executable bit, symbolic links and directory
+  entries
 . All downloaded patches applied to the package, including patches from
   +BR2_GLOBAL_PATCH_DIR+
 . Extra files referenced by the package configuration, such as kconfig
@@ -225,7 +226,7 @@ from cache (cache hit), inspect the debug log file:
 
 ----
 $ cat ~/.buildroot-sstate-cache/hashes/linux-<hash>.log
-schema sstate-hash-v5
+schema sstate-hash-v6
 section package-dir
 file boot/linux/linux.mk 644 <sha256>
 ...
