@@ -1,0 +1,790 @@
+#!/usr/bin/env bash
+# Test harness for the sstate-cache implementation.
+#
+# Usage:
+#   sstate-cache-test.sh unit    Run fast unit tests (hash + manifest + capture)
+#   sstate-cache-test.sh smoke   Build the minimal test config cold/warm/cross-O
+#   sstate-cache-test.sh all     Run unit tests and smoke tests
+#
+# Environment:
+#   JOBS                 parallelism for build tests (default: 8)
+#   SSTATE_TEST_KEEP=1   keep temporary directories and print their path
+#
+# The smoke test uses configs/sstate-cache-test_defconfig, which relies on a
+# pre-installed ARM GNU aarch64 external toolchain. It builds in temporary
+# output directories and uses a temporary cache, so it never touches the
+# normal output directory or user cache.
+
+set -euo pipefail
+
+TOPDIR=$(cd "$(dirname "$0")/../.." && pwd)
+HASH_SCRIPT="$TOPDIR/support/scripts/compute-hash.sh"
+CAPTURE_SCRIPT="$TOPDIR/support/scripts/sstate-artifacts.sh"
+RELOCATE_SCRIPT="$TOPDIR/support/scripts/sstate-relocate.sh"
+DEFCONFIG="$TOPDIR/configs/sstate-cache-test_defconfig"
+JOBS="${JOBS:-8}"
+
+WORK=""
+RECIPE_ORIG=""
+RECIPE_BACKUP=""
+cleanup() {
+    if [ -n "$RECIPE_ORIG" ] && [ -f "$RECIPE_BACKUP" ]; then
+        cp -a "$RECIPE_BACKUP" "$RECIPE_ORIG"
+    fi
+    if [ -n "$WORK" ] && [ -d "$WORK" ]; then
+        if [ "${SSTATE_TEST_KEEP:-0}" = "1" ]; then
+            echo "Kept test directory: $WORK"
+        else
+            rm -rf "$WORK"
+        fi
+    fi
+}
+trap cleanup EXIT
+
+backup_file() {
+    local path="$1"
+    RECIPE_ORIG="$path"
+    RECIPE_BACKUP="$WORK/backup.$(basename "$path")"
+    cp -a "$path" "$RECIPE_BACKUP"
+}
+
+restore_file() {
+    if [ -n "$RECIPE_ORIG" ]; then
+        cp -a "$RECIPE_BACKUP" "$RECIPE_ORIG"
+        RECIPE_ORIG=""
+        RECIPE_BACKUP=""
+    fi
+}
+
+hash_of() {
+    awk -v p="$2" '$1 == p { print $2; exit }' "$1"
+}
+
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
+pass() {
+    echo "PASS: $*"
+}
+
+assert_eq() {
+    local a="$1" b="$2" msg="$3"
+    if [ "$a" != "$b" ]; then
+        fail "$msg (got '$a', expected '$b')"
+    fi
+}
+
+assert_ne() {
+    local a="$1" b="$2" msg="$3"
+    if [ "$a" = "$b" ]; then
+        fail "$msg (both '$a')"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Unit tests
+# ---------------------------------------------------------------------------
+
+test_compute_hash_real() {
+    echo "== compute-hash unit tests"
+    local tmp="$WORK/hash"
+    mkdir -p "$tmp"
+    local root_a="$tmp/a" root_b="$tmp/b"
+    local state="$tmp/state" logs="$tmp/logs"
+    mkdir -p "$state" "$logs"
+    printf '1111111111111111111111111111111111111111111111111111111111111111\n' > "$state/depa.hash"
+    printf '2222222222222222222222222222222222222222222222222222222222222222\n' > "$state/depb.hash"
+
+    for r in "$root_a" "$root_b"; do
+        mkdir -p "$r/pkg" "$r/extra"
+        cat > "$r/pkg/demo.mk" <<'EOF'
+DEMO_VERSION = 1.0
+EOF
+        printf 'demo.hash\n' > "$r/pkg/demo.hash"
+        printf 'patch content\n' > "$r/extra/0001-demo.patch"
+        printf 'kconfig line\n' > "$r/extra/demo.config"
+        printf 'source payload\n' > "$r/demo-1.0.tar.gz"
+        cat > "$r/.config" <<'EOF'
+BR2_ARCH="aarch64"
+BR2_GCC_VERSION="15.3.0"
+BR2_PACKAGE_DEMO_ENABLE=y
+BR2_PACKAGE_DEMO_WITH_X="yes"
+BR2_PACKAGE_OTHER=y
+# BR2_PACKAGE_DEMO_DISABLED is not set
+EOF
+    done
+
+    run_hash() {
+        local r="$1" name="$2" state_dir="$3" out="$4"
+        shift 4
+        (cd "$r" && "$HASH_SCRIPT" \
+            --pkg-name "$name" \
+            --pkg-dir pkg \
+            --config .config \
+            --state-dir "$state_dir" \
+            --log-dir "$logs" \
+            --output "$out" \
+            "$@")
+    }
+
+    local h_a h_b
+    h_a=$(run_hash "$root_a" demo "$state" out-a \
+        --source "$root_a/demo-1.0.tar.gz" \
+        --patch "$root_a/extra/0001-demo.patch" \
+        --extra-file "$root_a/extra/demo.config" \
+        --dep depa --dep depb)
+    h_b=$(run_hash "$root_b" demo "$state" out-b \
+        --source "$root_b/demo-1.0.tar.gz" \
+        --patch "$root_b/extra/0001-demo.patch" \
+        --extra-file "$root_b/extra/demo.config" \
+        --dep depb --dep depa)
+    assert_eq "$h_a" "$h_b" "hash must be independent of checkout path and dependency argument order"
+    pass "hash is path-independent and deterministic"
+
+    # No absolute build path may leak into the hashed input
+    if grep -RFq "$root_a" "$logs" "$state"; then
+        fail "absolute checkout path leaked into hash log"
+    fi
+    pass "hash input contains no absolute checkout paths"
+
+    # Package-specific config must invalidate the hash
+    sed -i 's/BR2_PACKAGE_DEMO_ENABLE=y/BR2_PACKAGE_DEMO_ENABLE=n/' "$root_a/.config"
+    local h_cfg
+    h_cfg=$(run_hash "$root_a" demo "$state" out-cfg \
+        --source "$root_a/demo-1.0.tar.gz" \
+        --patch "$root_a/extra/0001-demo.patch" \
+        --extra-file "$root_a/extra/demo.config" \
+        --dep depa --dep depb)
+    assert_ne "$h_a" "$h_cfg" "package-specific config change must change the hash"
+    pass "package-specific config invalidates the hash"
+
+    # Unrelated package config must not invalidate the hash
+    sed -i 's/BR2_PACKAGE_DEMO_ENABLE=n/BR2_PACKAGE_DEMO_ENABLE=y/' "$root_a/.config"
+    sed -i 's/BR2_PACKAGE_OTHER=y/BR2_PACKAGE_OTHER=n/' "$root_a/.config"
+    local h_other
+    h_other=$(run_hash "$root_a" demo "$state" out-other \
+        --source "$root_a/demo-1.0.tar.gz" \
+        --patch "$root_a/extra/0001-demo.patch" \
+        --extra-file "$root_a/extra/demo.config" \
+        --dep depa --dep depb)
+    assert_eq "$h_a" "$h_other" "unrelated package config must not change the hash"
+    pass "unrelated package config does not invalidate the hash"
+
+    # Extra referenced files (kconfig/fragments) must invalidate the hash
+    printf 'kconfig line changed\n' > "$root_a/extra/demo.config"
+    local h_extra
+    h_extra=$(run_hash "$root_a" demo "$state" out-extra \
+        --source "$root_a/demo-1.0.tar.gz" \
+        --patch "$root_a/extra/0001-demo.patch" \
+        --extra-file "$root_a/extra/demo.config" \
+        --dep depa --dep depb)
+    assert_ne "$h_a" "$h_extra" "extra config file content change must change the hash"
+    pass "extra referenced files invalidate the hash"
+
+    # Dependency state must be read from the current per-build map only,
+    # not from historical revisions.
+    local h_dep1 h_dep2
+    h_dep1=$(run_hash "$root_a" demo "$state" out-dep1 \
+        --source "$root_a/demo-1.0.tar.gz" \
+        --patch "$root_a/extra/0001-demo.patch" \
+        --extra-file "$root_a/extra/demo.config" \
+        --dep depa --dep depb)
+    printf '3333333333333333333333333333333333333333333333333333333333333333\n' > "$state/depa.hash"
+    h_dep2=$(run_hash "$root_a" demo "$state" out-dep2 \
+        --source "$root_a/demo-1.0.tar.gz" \
+        --patch "$root_a/extra/0001-demo.patch" \
+        --extra-file "$root_a/extra/demo.config" \
+        --dep depa --dep depb)
+    assert_ne "$h_dep1" "$h_dep2" "dependency state change must change the hash"
+    # Add an unrelated historical-style file in the state directory; it must
+    # be ignored.
+    printf 'deadhbeef\n' > "$state/depa-deadbeef.hash"
+    local h_dep3
+    h_dep3=$(run_hash "$root_a" demo "$state" out-dep3 \
+        --source "$root_a/demo-1.0.tar.gz" \
+        --patch "$root_a/extra/0001-demo.patch" \
+        --extra-file "$root_a/extra/demo.config" \
+        --dep depa --dep depb)
+    assert_eq "$h_dep2" "$h_dep3" "historical dependency hash files must be ignored"
+    pass "dependency state is exact and history-independent"
+
+    # Source tarball, patch and override source content changes must change
+    # the hash.
+    local h_src1 h_src2 h_patch1 h_patch2 h_ovr1 h_ovr2
+    h_src1=$(run_hash "$root_a" demo "$state" out-src1 \
+        --source "$root_a/demo-1.0.tar.gz" \
+        --patch "$root_a/extra/0001-demo.patch" \
+        --extra-file "$root_a/extra/demo.config" \
+        --dep depa --dep depb)
+    printf 'source payload changed\n' > "$root_a/demo-1.0.tar.gz"
+    h_src2=$(run_hash "$root_a" demo "$state" out-src2 \
+        --source "$root_a/demo-1.0.tar.gz" \
+        --patch "$root_a/extra/0001-demo.patch" \
+        --extra-file "$root_a/extra/demo.config" \
+        --dep depa --dep depb)
+    assert_ne "$h_src1" "$h_src2" "source content change must change the hash"
+    pass "source content invalidates the hash"
+
+    h_patch1=$(run_hash "$root_a" demo "$state" out-patch1 \
+        --source "$root_a/demo-1.0.tar.gz" \
+        --patch "$root_a/extra/0001-demo.patch" \
+        --extra-file "$root_a/extra/demo.config" \
+        --dep depa --dep depb)
+    printf 'patch content changed\n' > "$root_a/extra/0001-demo.patch"
+    h_patch2=$(run_hash "$root_a" demo "$state" out-patch2 \
+        --source "$root_a/demo-1.0.tar.gz" \
+        --patch "$root_a/extra/0001-demo.patch" \
+        --extra-file "$root_a/extra/demo.config" \
+        --dep depa --dep depb)
+    assert_ne "$h_patch1" "$h_patch2" "patch content change must change the hash"
+    pass "patch content invalidates the hash"
+
+    mkdir -p "$root_a/ovr"
+    printf 'override file\n' > "$root_a/ovr/file.c"
+    h_ovr1=$(run_hash "$root_a" demo "$state" out-ovr1 \
+        --override-src "$root_a/ovr" --dep depa --dep depb)
+    printf 'override file changed\n' > "$root_a/ovr/file.c"
+    h_ovr2=$(run_hash "$root_a" demo "$state" out-ovr2 \
+        --override-src "$root_a/ovr" --dep depa --dep depb)
+    assert_ne "$h_ovr1" "$h_ovr2" "override source tree change must change the hash"
+    pass "override source tree content invalidates the hash"
+
+    # Missing dependency hash must fail clearly
+    if run_hash "$root_a" demo "$state" out-missing --dep missingdep >/dev/null 2>&1; then
+        fail "missing dependency hash should fail the hash computation"
+    fi
+    pass "missing dependency state is a hard error"
+
+    # Package token matching must use underscore boundaries: package 'acl'
+    # must not be invalidated by BR2_PACKAGE_LIBACL.
+    mkdir -p "$root_a/pkg2"
+    printf 'acl recipe\n' > "$root_a/pkg2/pkg2.mk"
+    cat > "$root_a/.config" <<'EOF'
+BR2_ARCH="aarch64"
+BR2_PACKAGE_ACL=y
+BR2_PACKAGE_LIBACL=y
+EOF
+    local h_acl1 h_acl2
+    h_acl1=$(cd "$root_a" && "$HASH_SCRIPT" --pkg-name acl --pkg-dir pkg2 \
+        --config .config --state-dir "$state" --log-dir "$logs" --output out-acl1)
+    sed -i 's/BR2_PACKAGE_LIBACL=y/BR2_PACKAGE_LIBACL=n/' "$root_a/.config"
+    h_acl2=$(cd "$root_a" && "$HASH_SCRIPT" --pkg-name acl --pkg-dir pkg2 \
+        --config .config --state-dir "$state" --log-dir "$logs" --output out-acl2)
+    assert_eq "$h_acl1" "$h_acl2" "package token must match at underscore boundaries"
+    pass "package config token matching uses underscore boundaries"
+}
+
+test_manifest() {
+    echo "== manifest helper unit tests"
+    local tmp="$WORK/manifest"
+    mkdir -p "$tmp"
+    printf 'target-data' > "$tmp/demo-abc-target.tar.gz"
+    printf 'host-data' > "$tmp/demo-abc-host.tar.gz"
+    printf './removed/file\n' > "$tmp/demo.deleted"
+
+    "$CAPTURE_SCRIPT" manifest-publish \
+        --dir "$tmp" --package demo --hash abc --phases "target host" \
+        --base-dir /old/base --host-dir /old/base/host \
+        --staging-dir /old/base/host/sysroot --target-dir /old/base/target \
+        --binaries-dir /old/base/images \
+        --deletions "target:$tmp/demo.deleted"
+    grep -qx 'sstate-manifest-v2' "$tmp/demo-abc.manifest" \
+        || fail "manifest version is not v2"
+    grep -qx 'origin-base-dir /old/base' "$tmp/demo-abc.manifest" \
+        || fail "manifest lacks origin base dir"
+    grep -qx 'deleted target ./removed/file' "$tmp/demo-abc.manifest" \
+        || fail "manifest lacks deletion record"
+    "$CAPTURE_SCRIPT" manifest-verify \
+        --manifest "$tmp/demo-abc.manifest" --package demo --hash abc \
+        --phases "target host" --dir "$tmp"
+    pass "manifest publish/verify succeeds with origin and deletion metadata"
+
+    if "$CAPTURE_SCRIPT" manifest-verify \
+        --manifest "$tmp/demo-abc.manifest" --package demo --hash abc \
+        --phases "target host staging" --dir "$tmp" 2>/dev/null; then
+        fail "manifest-verify accepted a missing expected phase"
+    fi
+    pass "manifest-verify rejects missing phase"
+
+    printf 'host-data-modified' > "$tmp/demo-abc-host.tar.gz"
+    if "$CAPTURE_SCRIPT" manifest-verify \
+        --manifest "$tmp/demo-abc.manifest" --package demo --hash abc \
+        --phases "target host" --dir "$tmp" 2>/dev/null; then
+        fail "manifest-verify accepted an artifact with wrong size"
+    fi
+    pass "manifest-verify rejects size-mismatched artifact"
+
+    if "$CAPTURE_SCRIPT" manifest-publish \
+        --dir "$tmp" --package demo --hash abc --phases "target missing" 2>/dev/null; then
+        fail "manifest-publish accepted a missing artifact"
+    fi
+    pass "manifest-publish rejects missing artifact"
+}
+
+test_relocate() {
+    echo "== relocation unit tests"
+    local tmp="$WORK/relocate"
+    local old_base="$tmp/old-base"
+    local old_host="$old_base/host"
+    local old_staging="$old_host/sysroot"
+    local old_target="$old_base/target"
+    local old_binaries="$old_base/images"
+    local new_base="$tmp/new-base"
+    local new_host="$new_base/host"
+    local new_staging="$new_host/sysroot"
+    local new_target="$new_base/target"
+    local new_binaries="$new_base/images"
+    local cache="$tmp/cache"
+
+    mkdir -p "$tmp/src/host/share" "$cache"
+    cat > "$tmp/src/host/share/demo.pc" <<EOF
+prefix=$old_host
+libdir=$old_staging/usr/lib
+target=$old_target/usr
+base=$old_base
+EOF
+    ln -s "$old_host/share/real" "$tmp/src/host/share/abs-link"
+    ln -s demo.pc "$tmp/src/host/share/rel-link"
+    printf '\x00\x01\x02\x03binary\n' > "$tmp/src/host/share/data.bin"
+    ( cd "$tmp/src/host" && tar czf "$cache/demo-abc-host.tar.gz" \
+        ./share/demo.pc ./share/abs-link ./share/rel-link ./share/data.bin )
+    "$CAPTURE_SCRIPT" manifest-publish \
+        --dir "$cache" --package demo --hash abc --phases "host" \
+        --base-dir "$old_base" --host-dir "$old_host" \
+        --staging-dir "$old_staging" --target-dir "$old_target" \
+        --binaries-dir "$old_binaries"
+    "$CAPTURE_SCRIPT" restore --tarball "$cache/demo-abc-host.tar.gz" \
+        --dest "$new_host"
+    "$RELOCATE_SCRIPT" \
+        --manifest "$cache/demo-abc.manifest" \
+        --new-base-dir "$new_base" --new-host-dir "$new_host" \
+        --new-staging-dir "$new_staging" --new-target-dir "$new_target" \
+        --new-binaries-dir "$new_binaries" \
+        --patchelf "$tmp/nonexistent-patchelf" 2>"$tmp/relocate.err"
+
+    local expected
+    expected=$(printf 'prefix=%s\nlibdir=%s/usr/lib\ntarget=%s/usr\nbase=%s' \
+        "$new_host" "$new_staging" "$new_target" "$new_base")
+    assert_eq "$(cat "$new_host/share/demo.pc")" "$expected" \
+        "text file paths were not relocated correctly"
+    assert_eq "$(readlink "$new_host/share/abs-link")" "$new_host/share/real" \
+        "absolute symlink target was not relocated"
+    assert_eq "$(readlink "$new_host/share/rel-link")" "demo.pc" \
+        "relative symlink target was changed"
+    [ ! -s "$tmp/relocate.err" ] \
+        || fail "relocation emitted warnings for binary files: $(cat "$tmp/relocate.err")"
+    cmp -s "$tmp/src/host/share/data.bin" "$new_host/share/data.bin" \
+        || fail "binary file was modified by relocation"
+    pass "text paths and absolute symlinks relocate from manifest origin to new output"
+}
+
+test_capture() {
+    echo "== capture/restore helper unit tests"
+    local tmp="$WORK/capture"
+    mkdir -p "$tmp/dest/sub" "$tmp/restore"
+    printf 'file-a\n' > "$tmp/dest/sub/a.txt"
+    printf 'pkg,./sub/a.txt\n' > "$tmp/filelist.txt"
+    "$CAPTURE_SCRIPT" capture --file-list "$tmp/filelist.txt" \
+        --output "$tmp/out.tar.gz" --dest "$tmp/dest"
+    "$CAPTURE_SCRIPT" restore --tarball "$tmp/out.tar.gz" --dest "$tmp/restore"
+    assert_eq "$(cat "$tmp/restore/sub/a.txt")" "file-a" "filelist capture/restore roundtrip"
+    pass "filelist capture and restore roundtrip"
+
+    "$CAPTURE_SCRIPT" filelist --tarball "$tmp/out.tar.gz" \
+        --package pkg --output "$tmp/reconstructed.txt"
+    assert_eq "$(cat "$tmp/reconstructed.txt")" "pkg,./sub/a.txt" \
+        "filelist reconstruction from tarball"
+    pass "package file list reconstruction"
+
+    mkdir -p "$tmp/dest/empty" "$tmp/restore-dirs"
+    printf 'pkg,./sub/a.txt\npkg,./empty\n' > "$tmp/filelist-dirs.txt"
+    "$CAPTURE_SCRIPT" capture --file-list "$tmp/filelist-dirs.txt" \
+        --output "$tmp/out-dirs.tar.gz" --dest "$tmp/dest"
+    "$CAPTURE_SCRIPT" restore --tarball "$tmp/out-dirs.tar.gz" \
+        --dest "$tmp/restore-dirs"
+    [ -d "$tmp/restore-dirs/empty" ] \
+        || fail "directory entry was not restored from tarball"
+    "$CAPTURE_SCRIPT" filelist --tarball "$tmp/out-dirs.tar.gz" \
+        --package pkg --output "$tmp/reconstructed-dirs.txt"
+    assert_eq "$(cat "$tmp/reconstructed-dirs.txt")" "pkg,./sub/a.txt" \
+        "directory entries excluded from reconstructed file list"
+    pass "newly created directories are captured and restored without polluting file lists"
+
+    printf 'header-without-path\n' > "$tmp/filelist-empty.txt"
+    "$CAPTURE_SCRIPT" capture --file-list "$tmp/filelist-empty.txt" \
+        --output "$tmp/out-empty.tar.gz" --dest "$tmp/dest"
+    if [ -n "$(tar tzf "$tmp/out-empty.tar.gz")" ]; then
+        fail "empty filelist capture produced non-empty tarball"
+    fi
+    pass "empty filelist produces an empty valid tarball"
+
+}
+
+# ---------------------------------------------------------------------------
+# Smoke tests
+# ---------------------------------------------------------------------------
+
+snapshot_hashes() {
+    local out="$1"
+    (cd "$out/build" && for f in */.sstate-hash; do
+        [ -f "$f" ] || continue
+        local d
+        d=$(dirname "$f")
+        printf '%s %s\n' "$(tr -d '\n' < "$d/.sstate-pkgname")" "$(tr -d '\n' < "$f")"
+    done | LC_ALL=C sort) > "$2"
+}
+
+snapshot_filelists() {
+    local out="$1"
+    (cd "$out/build" && for f in */.files-list*.txt; do
+        [ -f "$f" ] || continue
+        printf '== %s\n' "$f"
+        LC_ALL=C sort "$f"
+    done) > "$2"
+}
+
+assert_hits_were_restore_only() {
+    local log="$1"
+    grep -aq "Skipping configure (sstate cache hit)" "$log" \
+        || fail "hit build did not skip configure"
+    grep -aq "Skipping building (sstate cache hit)" "$log" \
+        || fail "hit build did not skip build"
+    grep -aq "Skipping install to target (sstate cache hit)" "$log" \
+        || fail "hit build did not skip target install"
+    if grep -aqE '>>> .* (Configuring|Building|Installing to (target|host|staging|images))' "$log"; then
+        fail "hit build executed configure/build/install commands"
+    fi
+    if grep -aq "Fixing libtool files" "$log"; then
+        fail "hit build executed staging post-install fixups"
+    fi
+}
+
+verify_cache_manifests() {
+    local cache="$1"
+    local m pkg hash phases
+    local count=0
+    for m in "$cache"/*.manifest; do
+        [ -f "$m" ] || continue
+        pkg=$(awk '$1 == "package" { print $2; exit }' "$m")
+        hash=$(awk '$1 == "hash" { print $2; exit }' "$m")
+        phases=$(awk '$1 == "phase" { printf "%s ", $2 }' "$m")
+        [ -n "$pkg" ] && [ -n "$hash" ] || fail "malformed manifest: $m"
+        if grep -qE '^deleted [^ ]+ (\.git/|.*\.\./|/)' "$m"; then
+            fail "manifest contains suspicious deletion path: $m"
+        fi
+        "$CAPTURE_SCRIPT" manifest-verify --manifest "$m" \
+            --package "$pkg" --hash "$hash" --phases "$phases" --dir "$cache" \
+            || fail "manifest verification failed: $m"
+        count=$((count + 1))
+    done
+    [ "$count" -gt 0 ] || fail "no cache manifests were produced"
+    echo "$count"
+}
+
+build_config() {
+    local out="$1" log="$2" cache="${3:-$CACHE}" defconfig="${4:-$DEFCONFIG}"
+    make -s -C "$TOPDIR" O="$out" BR2_DEFCONFIG="$defconfig" defconfig \
+        > "$out.defconfig.log" 2>&1
+    if ! BR2_SSTATE_CACHE_DIR="$cache" make -C "$TOPDIR" O="$out" -j"$JOBS" \
+        > "$log" 2>&1; then
+        tail -60 "$log" >&2
+        fail "build failed for $out"
+    fi
+}
+
+clean_and_build() {
+    local out="$1" log="$2"
+    make -s -C "$TOPDIR" O="$out" clean > "$log.clean" 2>&1
+    if ! BR2_SSTATE_CACHE_DIR="$CACHE" make -C "$TOPDIR" O="$out" -j"$JOBS" \
+        > "$log" 2>&1; then
+        tail -60 "$log" >&2
+        fail "clean_and_build failed for $out"
+    fi
+}
+
+assert_relocated() {
+    local old="$1" new="$2"
+
+    local stale
+    stale=$(grep -RIlF -- "$old" "$new/host" "$new/target" 2>/dev/null | head -n1 || true)
+    if [ -n "$stale" ]; then
+        fail "restored text file still contains old build path: $stale"
+    fi
+
+    if command -v readelf >/dev/null 2>&1; then
+        local f bad=""
+        while IFS= read -r -d '' f; do
+            if readelf -d -W "$f" 2>/dev/null | \
+               grep -E 'RPATH|RUNPATH' | grep -Fq -- "$old"; then
+                bad="$f"
+                break
+            fi
+        done < <(find "$new/host" "$new/target" -type f \
+                    \( -perm -111 -o -name '*.so*' \) -print0 2>/dev/null)
+        if [ -n "$bad" ]; then
+            fail "restored ELF still has old RPATH/build path: $bad"
+        fi
+    fi
+
+    "$new/host/bin/patchelf" --version >/dev/null 2>&1 \
+        || fail "restored patchelf does not execute"
+    "$new/host/bin/aarch64-none-linux-gnu-gcc" --version >/dev/null 2>&1 \
+        || fail "restored external toolchain wrapper does not execute"
+    pass "restored files relocated; host tools execute from the new output directory"
+}
+
+test_smoke() {
+    echo "== smoke tests (minimal config)"
+    [ -f "$DEFCONFIG" ] || fail "missing $DEFCONFIG"
+    if [ ! -x /opt/gcc-arm-9.2-2019.12-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-gcc ]; then
+        echo "SKIP: preinstalled ARM GNU aarch64 toolchain not available"
+        return 0
+    fi
+
+    local tmp="$WORK/smoke"
+    mkdir -p "$tmp"
+    CACHE="$tmp/cache"
+    local out="$tmp/cfg1"
+    local out2="$tmp/cfg2"
+
+    echo "-- cold build"
+    build_config "$out" "$tmp/cold.log"
+    local n_manifests
+    n_manifests=$(verify_cache_manifests "$CACHE")
+    echo "   manifests: $n_manifests"
+    snapshot_hashes "$out" "$tmp/hashes-cold.txt"
+    snapshot_filelists "$out" "$tmp/filelists-cold.txt"
+    [ -s "$tmp/hashes-cold.txt" ] || fail "no package hashes recorded"
+    if grep -RFq "$tmp" "$CACHE/hashes"/*.log; then
+        fail "absolute test directory path leaked into hash logs"
+    fi
+    pass "cold build produced valid cache manifests and path-independent hashes"
+
+    echo "-- warm rebuild after make clean"
+    make -s -C "$TOPDIR" O="$out" clean > "$tmp/clean.log" 2>&1
+    BR2_SSTATE_CACHE_DIR="$CACHE" make -C "$TOPDIR" O="$out" -j"$JOBS" \
+        > "$tmp/warm.log" 2>&1
+    snapshot_hashes "$out" "$tmp/hashes-warm.txt"
+    diff -u "$tmp/hashes-cold.txt" "$tmp/hashes-warm.txt" \
+        || fail "package hashes changed between cold and warm builds"
+    snapshot_filelists "$out" "$tmp/filelists-warm.txt"
+    diff -u "$tmp/filelists-cold.txt" "$tmp/filelists-warm.txt" \
+        || fail "package file lists changed on cache hit"
+    assert_hits_were_restore_only "$tmp/warm.log"
+    [ -s "$out/build/packages-file-list.txt" ] \
+        || fail "packages-file-list.txt missing after warm build"
+    grep -q '^busybox,' "$out/build/packages-file-list.txt" \
+        || fail "busybox missing from packages-file-list.txt after warm build"
+    local hits
+    hits=$(grep -c "sstate cache hit - restoring artifacts" "$tmp/warm.log" || true)
+    [ "$hits" -gt 0 ] || fail "warm rebuild did not use the cache"
+    verify_cache_manifests "$CACHE" >/dev/null
+    pass "warm rebuild reused cache restore-only with identical signatures and file lists ($hits hits)"
+
+    echo "-- second output directory with the same cache"
+    # Move the origin output directory away so that stale absolute paths would
+    # actually be observable during the cross-output build.
+    mv "$out" "$out-retired"
+    build_config "$out2" "$tmp/cross.log"
+    snapshot_hashes "$out2" "$tmp/hashes-cross.txt"
+    diff -u "$tmp/hashes-cold.txt" "$tmp/hashes-cross.txt" \
+        || fail "package hashes differ across output directories"
+    snapshot_filelists "$out2" "$tmp/filelists-cross.txt"
+    diff -u "$tmp/filelists-cold.txt" "$tmp/filelists-cross.txt" \
+        || fail "package file lists differ across output directories"
+    assert_hits_were_restore_only "$tmp/cross.log"
+    if grep -aq "WARNING: sstate relocation failed" "$tmp/cross.log"; then
+        fail "sstate relocation reported an error in cross-output build"
+    fi
+    hits=$(grep -c "sstate cache hit - restoring artifacts" "$tmp/cross.log" || true)
+    [ "$hits" -gt 0 ] || fail "second output directory did not use the cache"
+    if grep -aqE 'Error [0-9]+$' "$tmp/cross.log"; then
+        fail "second output directory build logged an error"
+    fi
+    assert_relocated "$out" "$out2"
+    mv "$out-retired" "$out"
+    pass "cross-output build used cache restore-only with identical signatures and file lists ($hits hits)"
+
+    echo "-- corrupt artifact is detected and rebuilt"
+    # Pick a package with a non-empty target or host tarball and truncate it.
+    local -a all_manifests
+    all_manifests=("$CACHE"/*.manifest)
+    local victim_manifest victim_pkg victim_hash victim_phase victim_art
+    victim_manifest="${all_manifests[0]}"
+    victim_pkg=$(awk '$1 == "package" { print $2; exit }' "$victim_manifest")
+    victim_hash=$(awk '$1 == "hash" { print $2; exit }' "$victim_manifest")
+    victim_phase=$(awk '$1 == "phase" { print $2; exit }' "$victim_manifest")
+    victim_art="$CACHE/$victim_pkg-$victim_hash-$victim_phase.tar.gz"
+    printf 'truncated' > "$victim_art"
+    make -s -C "$TOPDIR" O="$out2" clean > "$tmp/clean2.log" 2>&1
+    BR2_SSTATE_CACHE_DIR="$CACHE" make -C "$TOPDIR" O="$out2" -j"$JOBS" \
+        > "$tmp/corrupt.log" 2>&1
+    verify_cache_manifests "$CACHE" >/dev/null
+    if [ "$(stat -c %s "$victim_art")" = "9" ]; then
+        fail "corrupted artifact was not republished"
+    fi
+    pass "corrupted artifact was detected, package rebuilt and manifest republished"
+
+    echo "-- missing manifest is treated as a cache miss"
+    local victim2_manifest victim2_pkg victim2_hash
+    victim2_manifest="${all_manifests[-1]}"
+    victim2_pkg=$(awk '$1 == "package" { print $2; exit }' "$victim2_manifest")
+    victim2_hash=$(awk '$1 == "hash" { print $2; exit }' "$victim2_manifest")
+    rm -f "$victim2_manifest"
+    make -s -C "$TOPDIR" O="$out" clean > "$tmp/clean3.log" 2>&1
+    BR2_SSTATE_CACHE_DIR="$CACHE" make -C "$TOPDIR" O="$out" -j"$JOBS" \
+        > "$tmp/missing.log" 2>&1
+    verify_cache_manifests "$CACHE" >/dev/null
+    [ -f "$CACHE/$victim2_pkg-$victim2_hash.manifest" ] \
+        || fail "missing manifest was not republished for $victim2_pkg"
+    pass "missing manifest caused a clean rebuild and republish"
+
+    echo "-- recipe change cascades to dependents only"
+    snapshot_hashes "$out" "$tmp/hashes-before-cascade.txt"
+    backup_file "$TOPDIR/package/skeleton-init-sysv/skeleton-init-sysv.mk"
+    printf '\n# sstate test cascade change\n' >> "$TOPDIR/package/skeleton-init-sysv/skeleton-init-sysv.mk"
+    clean_and_build "$out" "$tmp/cascade.log"
+    restore_file
+    snapshot_hashes "$out" "$tmp/hashes-cascade.txt"
+    local bb_old bb_new hm_old hm_new
+    bb_old=$(hash_of "$tmp/hashes-before-cascade.txt" busybox)
+    bb_new=$(hash_of "$tmp/hashes-cascade.txt" busybox)
+    hm_old=$(hash_of "$tmp/hashes-before-cascade.txt" host-makedevs)
+    hm_new=$(hash_of "$tmp/hashes-cascade.txt" host-makedevs)
+    assert_ne "$bb_old" "$bb_new" "dependent package hash must change after recipe change"
+    assert_eq "$hm_old" "$hm_new" "unrelated host package hash must not change"
+    grep -aq ">>> busybox .* Building" "$tmp/cascade.log" \
+        || fail "busybox was not rebuilt after recipe change"
+    if grep -aq ">>> busybox .* sstate cache hit" "$tmp/cascade.log"; then
+        fail "busybox unexpectedly hit cache after recipe change"
+    fi
+    grep -aq ">>> host-makedevs .* sstate cache hit" "$tmp/cascade.log" \
+        || fail "unrelated host package did not hit cache"
+    verify_cache_manifests "$CACHE" >/dev/null
+    pass "recipe change invalidated dependents and left unrelated packages cached"
+
+    echo "-- package config file change invalidates that package only"
+    snapshot_hashes "$out" "$tmp/hashes-before-cfg.txt"
+    backup_file "$TOPDIR/package/busybox/busybox.config"
+    printf '\n# sstate test config change\n' >> "$TOPDIR/package/busybox/busybox.config"
+    clean_and_build "$out" "$tmp/busybox-config.log"
+    restore_file
+    snapshot_hashes "$out" "$tmp/hashes-after-cfg.txt"
+    bb_old=$(hash_of "$tmp/hashes-before-cfg.txt" busybox)
+    bb_new=$(hash_of "$tmp/hashes-after-cfg.txt" busybox)
+    hm_old=$(hash_of "$tmp/hashes-before-cfg.txt" host-makedevs)
+    hm_new=$(hash_of "$tmp/hashes-after-cfg.txt" host-makedevs)
+    assert_ne "$bb_old" "$bb_new" "package config change must change package hash"
+    assert_eq "$hm_old" "$hm_new" "package config change must not change unrelated hash"
+    grep -aq ">>> busybox .* Building" "$tmp/busybox-config.log" \
+        || fail "busybox was not rebuilt after config change"
+    grep -aq ">>> host-makedevs .* sstate cache hit" "$tmp/busybox-config.log" \
+        || fail "unrelated package did not hit after busybox config change"
+    verify_cache_manifests "$CACHE" >/dev/null
+    pass "package config file change invalidated only the affected package"
+
+    echo "-- explicit package rebuild bypasses the cache"
+    BR2_SSTATE_CACHE_DIR="$CACHE" make -C "$TOPDIR" O="$out" \
+        libzlib-rebuild > "$tmp/rebuild.log" 2>&1
+    grep -aq ">>> libzlib .* Building" "$tmp/rebuild.log" \
+        || fail "libzlib-rebuild did not execute build"
+    if grep -aq ">>> libzlib .* Skipping building" "$tmp/rebuild.log"; then
+        fail "libzlib-rebuild took the cache-hit path"
+    fi
+    grep -aq ">>> libzlib .* Installing to target" "$tmp/rebuild.log" \
+        || fail "libzlib-rebuild did not execute install"
+    verify_cache_manifests "$CACHE" >/dev/null
+    pass "explicit package rebuild bypassed the cache and republished valid artifacts"
+
+    echo "-- sstate disabled retains original recipe behavior"
+    local offdef="$tmp/defconfig-off"
+    local offout="$tmp/cfg-off"
+    local offcache="$tmp/cache-off"
+    grep -v '^BR2_SSTATE_CACHE=y$' "$DEFCONFIG" > "$offdef"
+    build_config "$offout" "$tmp/off.log" "$offcache" "$offdef"
+    if grep -aq "sstate cache hit" "$tmp/off.log"; then
+        fail "sstate-disabled build used the cache"
+    fi
+    if [ -e "$offout/build/busybox-1.38.0/.stamp_sstate_checked" ]; then
+        fail "sstate checked stamp was created with sstate disabled"
+    fi
+    if compgen -G "$offcache/*.manifest" >/dev/null; then
+        fail "sstate-disabled build created cache manifests"
+    fi
+    grep -aq ">>> busybox 1.38.0 Building" "$tmp/off.log" \
+        || fail "sstate-disabled build did not build normally"
+    pass "sstate disabled restores original build behavior"
+
+    echo "-- sstate-cache is unavailable with per-package directories"
+    local ppddef="$tmp/defconfig-ppd"
+    local ppdout="$tmp/cfg-ppd"
+    { cat "$DEFCONFIG"; printf '\nBR2_PER_PACKAGE_DIRECTORIES=y\n'; } > "$ppddef"
+    make -s -C "$TOPDIR" O="$ppdout" BR2_DEFCONFIG="$ppddef" defconfig \
+        > "$tmp/ppd-defconfig.log" 2>&1
+    grep -q '^BR2_PER_PACKAGE_DIRECTORIES=y$' "$ppdout/.config" \
+        || fail "PPD test config did not enable per-package directories"
+    if grep -q '^BR2_SSTATE_CACHE=y$' "$ppdout/.config"; then
+        fail "sstate-cache remained enabled with per-package directories"
+    fi
+    pass "per-package directories disable sstate-cache through Kconfig"
+
+    echo "-- concurrent builds sharing a cache"
+    local concache="$tmp/cache-concurrent"
+    local conc1="$tmp/conc1"
+    local conc2="$tmp/conc2"
+    mkdir -p "$concache"
+    make -s -C "$TOPDIR" O="$conc1" BR2_DEFCONFIG="$DEFCONFIG" defconfig \
+        > "$conc1.defconfig.log" 2>&1
+    make -s -C "$TOPDIR" O="$conc2" BR2_DEFCONFIG="$DEFCONFIG" defconfig \
+        > "$conc2.defconfig.log" 2>&1
+    ( BR2_SSTATE_CACHE_DIR="$concache" make -C "$TOPDIR" O="$conc1" \
+        -j"$JOBS" > "$tmp/conc1.log" 2>&1 ) &
+    local conc_pid1=$!
+    ( BR2_SSTATE_CACHE_DIR="$concache" make -C "$TOPDIR" O="$conc2" \
+        -j"$JOBS" > "$tmp/conc2.log" 2>&1 ) &
+    local conc_pid2=$!
+    local conc_rc=0
+    wait "$conc_pid1" || conc_rc=1
+    wait "$conc_pid2" || conc_rc=1
+    [ "$conc_rc" -eq 0 ] || fail "concurrent cold build failed"
+    verify_cache_manifests "$concache" >/dev/null
+    pass "two concurrent cold builds shared the cache and published valid manifests"
+
+}
+
+# ---------------------------------------------------------------------------
+
+main() {
+    local mode="${1:-all}"
+    WORK=$(mktemp -d /tmp/sstate-cache-test.XXXXXX)
+    case "$mode" in
+        unit)
+            test_compute_hash_real
+            test_manifest
+            test_relocate
+            test_capture
+            ;;
+        smoke)
+            test_smoke
+            ;;
+        all)
+            test_compute_hash_real
+            test_manifest
+            test_relocate
+            test_capture
+            test_smoke
+            ;;
+        -h|--help)
+            sed -n '2,20p' "$0"
+            ;;
+        *)
+            echo "Usage: $0 {unit|smoke|all}" >&2
+            exit 1
+            ;;
+    esac
+    echo "All selected tests passed."
+}
+
+main "$@"
