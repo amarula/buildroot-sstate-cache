@@ -364,7 +364,7 @@ define pkg-rsync-body
 	@mkdir -p $(@D)
 	$(foreach hook,$($(PKG)_PRE_RSYNC_HOOKS),$(call $(hook))$(sep))
 	@test -d $(SRCDIR) || (echo "ERROR: $(SRCDIR) does not exist" ; exit 1)
-	rsync -au --chmod=u=rwX,go=rX $($(PKG)_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS) $(RSYNC_VCS_EXCLUSIONS) $(call qstrip,$(SRCDIR))/ $(@D)
+	rsync -au --chmod=u=rwX,go=rX $(RSYNC_EXCLUSIONS) $(RSYNC_VCS_EXCLUSIONS) $(call qstrip,$(SRCDIR))/ $(@D)
 	$(foreach hook,$($(PKG)_POST_RSYNC_HOOKS),$(call $(hook))$(sep))
 endef
 
@@ -915,10 +915,7 @@ ifneq ($$($(2)_GIT_SUBMODULES),)
 endif
 
 ifeq ($$($(2)_SITE_METHOD),local)
-ifeq ($$($(2)_OVERRIDE_SRCDIR),)
-$(2)_OVERRIDE_SRCDIR = $$($(2)_SITE)
-endif
-ifeq ($$($(2)_OVERRIDE_SRCDIR),)
+ifeq ($$($(2)_SITE),)
 $$(error $(1) has local site method, but `$(2)_SITE` is not defined)
 endif
 endif
@@ -1233,8 +1230,9 @@ $$($(2)_TARGET_CONFIGURE):	| $$($(2)_FINAL_DEPENDENCIES)
 $$($(2)_TARGET_SOURCE) $$($(2)_TARGET_RSYNC): | prepare
 $$($(2)_TARGET_SOURCE) $$($(2)_TARGET_RSYNC): | dependencies
 
-ifeq ($$($(2)_OVERRIDE_SRCDIR),)
-# In the normal case (no package override), the sequence of steps is
+ifeq ($$(filter local,$$($(2)_SITE_METHOD))$$($(2)_OVERRIDE_SRCDIR),)
+# In the normal case (non-local package, non-overridden package),
+# the sequence of steps is:
 #  source, by downloading
 #  depends
 #  extract
@@ -1261,11 +1259,7 @@ ifeq ($$(BR2_SSTATE_CACHE),y)
 # through source/extract targets respectively.
 $(1)-sstate-checked:		$$($(2)_TARGET_SSTATE_CHECKED)
 $$($(2)_TARGET_SSTATE_CHECKED): | $$(patsubst %,%-sstate-checked,$$($(2)_FINAL_RECURSIVE_DEPENDENCIES))
-ifeq ($$($(2)_OVERRIDE_SRCDIR),)
 $$($(2)_TARGET_SSTATE_CHECKED): | $$($(2)_TARGET_SOURCE)
-else
-$$($(2)_TARGET_SSTATE_CHECKED): | $$($(2)_TARGET_RSYNC)
-endif
 $$($(2)_TARGET_EXTRACT):	$$($(2)_TARGET_SSTATE_CHECKED)
 $$($(2)_TARGET_CONFIGURE):	$$($(2)_TARGET_SSTATE_CHECKED)
 endif
@@ -1291,7 +1285,7 @@ $(1)-external-deps:
 		echo `basename $$$$p` ; \
 	done
 else
-# In the package override case, the sequence of steps
+# In the local or overridden package case, the sequence of steps is:
 #  source, by rsyncing
 #  depends
 #  configure
@@ -1361,7 +1355,7 @@ $(1)-all-legal-info:	$$(foreach p,$$($(2)_FINAL_ALL_DEPENDENCIES),$$(p)-all-lega
 $(1)-dirclean:		$$($(2)_TARGET_DIRCLEAN)
 
 $(1)-clean-for-reinstall:
-ifneq ($$($(2)_OVERRIDE_SRCDIR),)
+ifneq ($$(filter local,$$($(2)_SITE_METHOD))$$($(2)_OVERRIDE_SRCDIR),)
 			rm -f $$($(2)_TARGET_RSYNC)
 endif
 			rm -f $$($(2)_TARGET_INSTALL)
@@ -1396,7 +1390,8 @@ $$($(2)_TARGET_INSTALL_HOST):		PKG=$(2)
 $$($(2)_TARGET_BUILD):			PKG=$(2)
 $$($(2)_TARGET_CONFIGURE):		PKG=$(2)
 $$($(2)_TARGET_CONFIGURE):		NAME=$(1)
-$$($(2)_TARGET_RSYNC):			SRCDIR=$$($(2)_OVERRIDE_SRCDIR)
+$$($(2)_TARGET_RSYNC):			SRCDIR=$$(or $$($(2)_OVERRIDE_SRCDIR),$$(call qstrip,$$($(2)_SITE)))
+$$($(2)_TARGET_RSYNC):			RSYNC_EXCLUSIONS=$$(if $$($(2)_OVERRIDE_SRCDIR),$$($(2)_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS))
 $$($(2)_TARGET_RSYNC):			PKG=$(2)
 $$($(2)_TARGET_PATCH):			PKG=$(2)
 $$($(2)_TARGET_EXTRACT):		PKG=$(2)
