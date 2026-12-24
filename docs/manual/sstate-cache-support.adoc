@@ -1,0 +1,169 @@
+// -*- mode:doc; -*-
+// vim: set syntax=asciidoc:
+
+[[sstate-cache]]
+==== Using shared state cache (sstate-cache) in Buildroot
+
+The Buildroot shared state cache (sstate-cache) caches the installation
+output of each package. On subsequent builds where the package inputs
+have not changed, the configure, build and install steps are skipped and
+the cached files are restored directly from compressed tarballs stored in
+the cache directory.
+
+When doing almost identical builds from scratch a number of times (for
+example on a CI server or when switching between branches), sstate-cache
+can dramatically speed up the build process.
+
+sstate-cache support is enabled with +Enable shared state cache (sstate)+
+in +Build options+. When enabled, Buildroot will:
+
+* Compute a deterministic state signature (SHA256) for each package,
+  based on its recipe, patches, extra referenced files, a targeted subset
+  of the Buildroot configuration, its source, and the state signatures of
+  all its recursive dependencies.
+* On the first build (cache miss): capture the files installed by the
+  package into the target, staging, host and images directories, along
+  with a completion manifest, and store them in the cache directory.
+* On subsequent builds with a matching signature (cache hit): verify the
+  manifest and artifact checksums, restore the cached files in parallel,
+  apply recorded deletions and relocate embedded paths where needed. The
+  configure, build and install steps are then skipped.
+
+The cache directory is configured with +BR2_SSTATE_CACHE_DIR+, which
+defaults to +$HOME/.buildroot-sstate-cache+. It is located outside of the
+Buildroot output directory so that it can be shared between builds using
+different +O=+ output directories. The +BR2_SSTATE_CACHE_DIR+ environment
+variable can be used to override the configured cache location at build
+time, which is convenient for CI builds.
+
+If you want to get rid of the entire cache, simply remove this directory.
+
+[[sstate-cache-signatures]]
+===== How state signatures are computed
+
+For each package, Buildroot computes a canonical, path-independent SHA256
+signature from the following inputs:
+
+. All +.mk+ and +.hash+ files in the package directory (the recipe)
+. All patch files applied to the package, including patches from
+  +BR2_GLOBAL_PATCH_DIR+
+. Extra files referenced by the package configuration, such as kconfig
+  files and fragments, custom DTS files and the kernel custom logo
+. A targeted subset of Buildroot configuration variables that affect
+  binary build output (architecture, compiler and toolchain settings,
+  optimization and hardening options, debug/strip settings, init system,
+  global patch directory, etc.). Package-specific configuration options
+  are matched using the package name, so adding or removing unrelated
+  packages does not invalidate the cache.
+. The source tarball, extra downloads, or the content of an
+  +_OVERRIDE_SRCDIR+ tree
+. The exact state signatures of all recursive dependencies. If a
+  dependency's recipe, configuration, source or own dependencies change,
+  all packages depending on it automatically get a new signature.
+
+The signature for each package is saved in
++<cache>/hashes/<pkg>-<hash>.hash+ and a debug log showing the exact
+hashed inputs is saved in +<cache>/hashes/<pkg>-<hash>.log+. Absolute
+build directory paths are not included in the signature, so the same
+inputs produce the same signature across output directories and build
+machines.
+
+[[sstate-cache-artifacts]]
+===== Cached artifacts and manifests
+
+When a package completes its installation steps on a cache miss,
+Buildroot creates one tarball per install destination:
+
+* +<pkg>-<hash>-target.tar.gz+: files installed to the target filesystem
+* +<pkg>-<hash>-staging.tar.gz+: files installed to the staging sysroot
+* +<pkg>-<hash>-host.tar.gz+: files installed to the host directory
+* +<pkg>-<hash>-images.tar.gz+: files installed to the images directory
+  (kernel, bootloaders, firmware, device trees)
+
+Phases with no installed files still get a valid empty tarball so that
+every manifest is complete. A completion manifest
+(+<pkg>-<hash>.manifest+) is published only after all four tarballs have
+been written. It records the artifact checksums and sizes, the origin
+output directory paths used for relocation, and any files deleted from
+the destination directories by the package. Cache writers are serialized
+per package and hash with a lock file, which allows concurrent builds to
+share the same cache safely.
+
+File ownership is tracked using Buildroot's existing
++pkg_size_before+/+pkg_size_after+ mechanism for files and symbolic
+links, extended with tracking of newly created directories and deleted
+paths. On a cache hit, the per-package +.files-list*.txt+ files are
+reconstructed from the restored tarballs so that package file-list
+generation and finalization continue to work normally.
+
+Artifacts are built from the tracked file and directory lists.
+
+[[sstate-cache-cross-directory]]
+===== Reusing the cache across output directories
+
+Artifacts built in one output directory may contain absolute paths
+pointing to that directory. When restoring into a different +O=+ output
+directory, +support/scripts/sstate-relocate.sh+ uses the origin paths
+recorded in the manifest to relocate the restored files:
+
+* Text files containing an origin path have the path rewritten in place.
+* ELF files have their RPATH/RUNPATH rewritten with +patchelf+: host
+  binaries are made +$ORIGIN+-relative and staging/target binaries are
+  sanitized relative to their root filesystem.
+* Absolute symbolic links pointing under an origin directory are
+  rewritten to the corresponding new directory; relative symbolic links
+  are left unchanged.
+
+When the manifest origin paths already match the current output
+directory, relocation is a no-op. Buildroot adds +host-patchelf+ as a
+dependency of all packages (except +host-skeleton+ and +host-patchelf+
+itself) when sstate-cache is enabled so that relocation is available
+before any package is restored.
+
+Root filesystem images and other final images are generated at the end
+of the build from the restored target and images directory contents.
+
+[[sstate-cache-limitations]]
+===== Known limitations
+
+* The source extract and patch steps always run, even on cache hits.
+  These steps are needed to provide source files to kconfig-based
+  packages (Linux, U-Boot, BusyBox) and keep the stamp graph consistent.
+  The download step also remains in the stamp graph.
+* Per-package directories (+BR2_PER_PACKAGE_DIRECTORIES+) are not
+  supported and sstate-cache is disabled in Kconfig when they are
+  enabled.
+* Packages whose build depends on files outside the package directory
+  must expose those files through +<PKG>_SSTATE_EXTRA_FILES+ so that
+  changing them invalidates the package signature.
+* The first build after enabling sstate-cache populates the cache and has
+  no speed benefit. Benefits appear from the second build onwards.
+
+[[sstate-cache-debug]]
+===== Debugging cache behavior
+
+To understand why a package was rebuilt (cache miss) instead of restored
+from cache (cache hit), inspect the debug log file:
+
+----
+$ cat ~/.buildroot-sstate-cache/hashes/linux-<hash>.log
+schema sstate-hash-v4
+section recipe
+file boot/linux/linux.mk <sha256>
+...
+section patches
+patch ... <sha256>
+section extra-files
+file ... <sha256>
+section config
+BR2_ARCH="aarch64"
+...
+section source
+source linux-6.12.80.tar.xz <sha256>
+section deps
+dep host-openssl <sha256>
+...
+----
+
+Comparing the debug logs for two different hashes of the same package
+shows exactly which input changed between builds.
