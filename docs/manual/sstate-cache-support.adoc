@@ -20,7 +20,8 @@ in +Build options+. When enabled, Buildroot will:
 * Compute a deterministic state signature (SHA256) for each package,
   based on its recipe, patches, extra referenced files, a targeted subset
   of the Buildroot configuration, its source, and the state signatures of
-  all its recursive dependencies.
+  all its recursive dependencies. For host packages, the signature also
+  includes a fingerprint of the host build environment.
 * On the first build (cache miss): capture the files installed by the
   package into the target, staging, host and images directories, along
   with a completion manifest, and store them in the cache directory.
@@ -69,6 +70,11 @@ signature from the following inputs:
 . The exact state signatures of all recursive dependencies. If a
   dependency's recipe, configuration, source or own dependencies change,
   all packages depending on it automatically get a new signature.
+. For host packages only, a fingerprint of the host build environment:
+  host architecture and system, OS distribution identifier and version
+  from +/etc/os-release+, libc version, and the versions of the host C
+  and C++ compilers (including the compiler target triple) and host
+  linker.
 
 image::sstate-cache-signatures.svg[Signature computation and cache lookup]
 
@@ -77,7 +83,8 @@ The signature for each package is saved in
 hashed inputs is saved in +<cache>/hashes/<pkg>-<hash>.log+. Absolute
 build directory paths are not included in the signature, so the same
 inputs produce the same signature across output directories and build
-machines.
+machines, provided the host environment fingerprint matches for host
+packages.
 
 [[sstate-cache-artifacts]]
 ===== Cached artifacts and manifests
@@ -194,6 +201,41 @@ built-in package recipe by defining the same package name a second
 time; use global patches, a local override or the Buildroot tree fork
 for that.
 
+[[sstate-cache-docker]]
+===== Docker builds and host environment fingerprint
+
+Host packages are built with the host's own compiler and libraries, so
+their artifacts are only valid for a compatible host environment. A host
+package built inside the Buildroot Docker image (using +utils/docker-run+)
+must therefore not be reused outside the container if the container
+toolchain or operating system differs from the host's.
+
+To prevent such mismatches, host package signatures include the output of
++support/scripts/sstate-host-env.sh+: host architecture and system, OS
+identifier and version from +/etc/os-release+, libc version, host C and
+C++ compiler versions and target triple, and host linker version. When
+any of these changes, all host packages get a new signature and are
+rebuilt; packages depending on them are invalidated through the normal
+dependency cascade. Target package signatures are not fingerprinted
+directly, but they depend on host packages such as +host-skeleton+ and
+the host toolchain packages and therefore inherit the fingerprint
+transitively.
+
++utils/docker-run+ makes the cache usable from both environments. It
+determines the sstate cache directory from the +BR2_SSTATE_CACHE_DIR+
+environment variable if set, or from the Buildroot configuration when
+sstate-cache is enabled (including a +$(HOME)+ path, expanded using the
+host home directory), falling back to +$HOME/.buildroot-sstate-cache+. It
+creates the directory if needed, bind-mounts it into the container at the
+same absolute path, and exports +BR2_SSTATE_CACHE_DIR+ to the command run
+inside the container. Artifacts for target packages can then be shared
+between container and host builds, while host package artifacts are kept
+distinct by their host environment fingerprint.
+
+The fingerprint records versions, not the full contents of the host
+toolchain, libraries or kernel. Build environments that report identical
+fingerprint values are treated as compatible.
+
 [[sstate-cache-limitations]]
 ===== Known limitations
 
@@ -215,6 +257,10 @@ for that.
   toolchain directory in place is not detected by the signature;
   external toolchain configuration values are hashed, but use a new cache
   if the toolchain contents are swapped in place.
+* The host environment fingerprint for host packages records host
+  architecture, OS, libc and compiler/linker versions. Differences in
+  other host components, or in kernel version, are not detected; use a
+  separate cache directory if those affect host package output.
 * The first build after enabling sstate-cache populates the cache and has
   no speed benefit. Benefits appear from the second build onwards.
 
@@ -226,7 +272,7 @@ from cache (cache hit), inspect the debug log file:
 
 ----
 $ cat ~/.buildroot-sstate-cache/hashes/linux-<hash>.log
-schema sstate-hash-v6
+schema sstate-hash-v7
 section package-dir
 file boot/linux/linux.mk 644 <sha256>
 ...
@@ -243,6 +289,12 @@ section deps
 dep host-openssl <sha256>
 ...
 ----
+
+Host package logs additionally contain a +section host-env+ block with
+the host environment fingerprint lines (+host-arch+, +host-system+,
++os-id+, +os-version+, +libc+, +hostcc-version+, +hostcc-target+,
++hostcxx-version+ and +hostld-version+) between the config and source
+sections.
 
 Comparing the debug logs for two different hashes of the same package
 shows exactly which input changed between builds.

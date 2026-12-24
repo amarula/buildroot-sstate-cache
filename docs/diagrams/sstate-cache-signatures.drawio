@@ -20,7 +20,7 @@
         <mxCell id="ttl6" value="Signature inputs" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="46" y="112" width="219" height="24" as="geometry" />
         </mxCell>
-        <mxCell id="bdy7" value="Package directory tree&#10;  recipes, patches, assets,&#10;  modes, symlinks, dirs&#10;Extra sources + kconfig/DTS&#10;Targeted .config +&#10;  BR2_EXTERNAL_* options&#10;external.mk + local.mk&#10;Local source or tarball&#10;Dependency signatures&#10;(.sstate-hashes)" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="bdy7" value="Package directory tree&#10;  recipes, patches, assets,&#10;  modes, symlinks, dirs&#10;Extra sources + kconfig/DTS&#10;Targeted .config +&#10;  BR2_EXTERNAL_* options&#10;external.mk + local.mk&#10;Local source or tarball&#10;Host env fingerprint&#10;  (host packages only)&#10;Dependency signatures&#10;(.sstate-hashes)" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="48" y="140" width="215" height="219" as="geometry" />
         </mxCell>
         <mxCell id="cp8" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dae8fc;strokeColor=#6c8ebf;strokeWidth=1.5;" vertex="1" parent="1">
