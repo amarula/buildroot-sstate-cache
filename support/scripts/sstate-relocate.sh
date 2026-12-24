@@ -124,11 +124,24 @@ if [ ${#SORTED_OLD[@]} -eq 0 ]; then
 fi
 
 replace_paths() {
-    local value="$1" i
-    for i in "${!SORTED_OLD[@]}"; do
-        value="${value//"${SORTED_OLD[$i]}"/"${SORTED_NEW[$i]}"}"
+    local rest="$1" result="" i old matched
+    while [ -n "$rest" ]; do
+        matched=0
+        for i in "${!SORTED_OLD[@]}"; do
+            old="${SORTED_OLD[$i]}"
+            if [[ "$rest" == "$old"* ]]; then
+                result+="${SORTED_NEW[$i]}"
+                rest="${rest#"$old"}"
+                matched=1
+                break
+            fi
+        done
+        if [ "$matched" -eq 0 ]; then
+            result+="${rest:0:1}"
+            rest="${rest:1}"
+        fi
     done
-    printf '%s' "$value"
+    printf '%s' "$result"
 }
 
 escape_sed() {
@@ -136,10 +149,16 @@ escape_sed() {
 }
 
 declare -a SED_ARGS=()
+declare -a RELOC_PLACEHOLDERS=()
 declare -a OLD_PATH_GREP_ARGS=()
 for i in "${!SORTED_OLD[@]}"; do
-    SED_ARGS+=(-e "s|$(escape_sed "${SORTED_OLD[$i]}")|$(escape_sed "${SORTED_NEW[$i]}")|g")
+    placeholder="__SSTATE_RELOC_PH_${i}_${BASHPID}__"
+    RELOC_PLACEHOLDERS+=("$placeholder")
+    SED_ARGS+=(-e "s|$(escape_sed "${SORTED_OLD[$i]}")|${placeholder}|g")
     OLD_PATH_GREP_ARGS+=(-e "${SORTED_OLD[$i]}")
+done
+for i in "${!SORTED_OLD[@]}"; do
+    SED_ARGS+=(-e "s|${RELOC_PLACEHOLDERS[$i]}|$(escape_sed "${SORTED_NEW[$i]}")|g")
 done
 
 is_elf() {
