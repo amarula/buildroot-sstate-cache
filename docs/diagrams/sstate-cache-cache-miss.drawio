@@ -77,7 +77,7 @@
         <mxCell id="ttl25" value="Tracking and capture" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="43" y="292" width="789" height="24" as="geometry" />
         </mxCell>
-        <mxCell id="bdy26" value="pkg_size_before / pkg_size_after diff records installed files, symlinks,&#10;newly created empty directories and removed paths (deleted records)." style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="bdy26" value="pkg_size_before / pkg_size_after diff records installed files, symlinks,&#10;newly created empty directories and removed paths (deleted records).&#10;With PPD, dependency directories are prepared before the baseline and&#10;image capture/install is serialized with a per-output lock." style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="45" y="320" width="785" height="94" as="geometry" />
         </mxCell>
         <mxCell id="pb27" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffe6cc;strokeColor=#d79b00;strokeWidth=1.5;" vertex="1" parent="1">

@@ -26,9 +26,12 @@ in +Build options+. When enabled, Buildroot will:
   package into the target, staging, host and images directories, along
   with a completion manifest, and store them in the cache directory.
 * On subsequent builds with a matching signature (cache hit): verify the
-  manifest metadata and artifact sizes, restore the cached files in
-  parallel, apply recorded deletions and relocate embedded paths where
-  needed. The configure, build and install steps are then skipped.
+  manifest metadata and artifact sizes, restore the cached files,
+  apply recorded deletions and relocate embedded paths where needed.
+  The configure, build and install steps are then skipped.
+
+sstate-cache can be used with serial builds and with top-level parallel
+builds enabled through per-package directories.
 
 The cache directory is configured with +BR2_SSTATE_CACHE_DIR+, which
 defaults to +$HOME/.buildroot-sstate-cache+. It is located outside of the
@@ -121,9 +124,10 @@ image::sstate-cache-cache-miss.svg[Cache miss flow, artifact capture and cache d
 [[sstate-cache-cross-directory]]
 ===== Cache hit flow and cross-output relocation
 
-On a cache hit, Buildroot restores all four phase tarballs in parallel,
-applies the recorded deletions, relocates embedded output paths and marks
-the package as restored. The configure, build and install steps,
+On a cache hit, Buildroot restores the four phase tarballs (in parallel
+in serial mode, or in host/staging/target/images order with per-package
+directories), applies the recorded deletions, relocates embedded output
+paths and marks the package as restored. The configure, build and install steps,
 post-install fixups and size scans are skipped. The download, extract and
 patch steps still run, and the restored per-package file lists are
 reconstructed from the artifacts so that package file-list generation and
@@ -236,6 +240,36 @@ The fingerprint records versions, not the full contents of the host
 toolchain, libraries or kernel. Build environments that report identical
 fingerprint values are treated as compatible.
 
+[[sstate-cache-parallel]]
+===== Parallel builds and per-package directories
+
+Top-level parallel builds (+make -j+) in Buildroot require per-package
+directories (+BR2_PER_PACKAGE_DIRECTORIES+). sstate-cache supports this
+mode: each package installs and restores into its private per-package
+host, staging and target directories, and Buildroot's existing
+finalization step merges them into the final output directories.
+
+The cache artifacts keep the same format as in serial mode. Under
+per-package directories, the package preparation step first copies the
+dependency per-package directories into the package's own directory and
+runs the post-prepare path fixups. On a cache miss, this preparation runs
+before the +pkg_size_before+ file snapshot, so cached tarballs contain
+only the package's own changes. On a cache hit, the same preparation
+runs before restoring the package artifacts so that the restored
+per-package directory is equivalent to one produced by a normal build.
+
+Because +BINARIES_DIR+ remains shared between packages even with
+per-package directories, image installation, image artifact capture and
+image artifact restore are serialized with a per-output images lock, and
+the images file list is captured around the package image install phase.
+The host and staging phase artifacts are restored in order because the
+staging directory is nested inside the host per-package directory.
+
+Package signatures include +BR2_PER_PACKAGE_DIRECTORIES+ through the
+targeted configuration hash. Cache entries produced by serial and
+per-package-directory builds therefore have different signatures and are
+not mixed.
+
 [[sstate-cache-limitations]]
 ===== Known limitations
 
@@ -243,9 +277,9 @@ fingerprint values are treated as compatible.
   These steps are needed to provide source files to kconfig-based
   packages (Linux, U-Boot, BusyBox) and keep the stamp graph consistent.
   The download step also remains in the stamp graph.
-* Per-package directories (+BR2_PER_PACKAGE_DIRECTORIES+) are not
-  supported and sstate-cache is disabled in Kconfig when they are
-  enabled.
+* With per-package directories, image-installing packages are serialized
+  by a per-output lock because +BINARIES_DIR+ is shared. Other packages
+  remain fully parallel.
 * Packages whose build depends on files outside the package directory
   must expose those files through +<PKG>_EXTRA_SOURCES+ (or the legacy
   +<PKG>_SSTATE_EXTRA_FILES+ alias) so that changing them invalidates the
