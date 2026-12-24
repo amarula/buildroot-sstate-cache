@@ -408,6 +408,114 @@ EOF
     pass "local source trees and external make fragments are hashed correctly"
 }
 
+test_host_env_hash() {
+    echo "== host environment fingerprint tests"
+    local tmp="$WORK/host-env"
+    local state="$tmp/state"
+    local logs="$tmp/logs"
+    mkdir -p "$tmp/pkg" "$tmp/bin1" "$tmp/bin2" "$state" "$logs"
+    printf 'DEMO_VERSION = 1.0\n' > "$tmp/pkg/demo.mk"
+    cat > "$tmp/.config" <<'EOF'
+BR2_ARCH="aarch64"
+EOF
+
+    local b ver
+    for b in bin1 bin2; do
+        if [ "$b" = bin1 ]; then ver=1.0; else ver=2.0; fi
+        cat > "$tmp/$b/cc" <<EOF
+#!/bin/sh
+case "\$1" in
+    --version) echo "cc version $ver" ;;
+    -dumpmachine) echo "test-$b-linux-gnu" ;;
+esac
+EOF
+        cat > "$tmp/$b/cxx" <<EOF
+#!/bin/sh
+echo "cxx version $ver"
+EOF
+        cat > "$tmp/$b/ld" <<EOF
+#!/bin/sh
+echo "ld version $ver"
+EOF
+        chmod +x "$tmp/$b/cc" "$tmp/$b/cxx" "$tmp/$b/ld"
+    done
+
+    run_host_hash() {
+        local bin="$1" out="$2"
+        shift 2
+        (cd "$tmp" && \
+            HOSTARCH="test-arch" \
+            HOSTCC_NOCCACHE="$tmp/$bin/cc" \
+            HOSTCXX_NOCCACHE="$tmp/$bin/cxx" \
+            HOSTLD="$tmp/$bin/ld" \
+            "$HASH_SCRIPT" --pkg-name demo --pkg-dir pkg \
+                --config .config --state-dir "$state" --log-dir "$logs" \
+                --output "$out" "$@")
+    }
+
+    local host1 host2 target1 target2
+    host1=$(run_host_hash bin1 out-host1 --host-env)
+    host2=$(run_host_hash bin2 out-host2 --host-env)
+    assert_ne "$host1" "$host2" \
+        "host package hash must change with host environment"
+
+    target1=$(run_host_hash bin1 out-target1)
+    target2=$(run_host_hash bin2 out-target2)
+    assert_eq "$target1" "$target2" \
+        "target package hash must not depend on host environment"
+
+    if grep -RFq "$tmp" "$logs" "$state"; then
+        fail "absolute host environment path leaked into hash logs"
+    fi
+    if ! grep -q '^section host-env$' "$logs/demo-$host1.log"; then
+        fail "host package hash log lacks host-env section"
+    fi
+    if grep -q '^section host-env$' "$logs/demo-$target1.log"; then
+        fail "target package hash log unexpectedly contains host-env section"
+    fi
+    pass "host environment fingerprint invalidates host packages only"
+}
+
+test_docker_run_cache_mount() {
+    echo "== docker-run sstate cache mount tests"
+    local tmp="$WORK/docker-run"
+    local outdir="$tmp/out"
+    local fake_home="$tmp/home"
+    local fake_docker="$tmp/fake-docker"
+    mkdir -p "$outdir" "$fake_home"
+    cat > "$fake_docker" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@"
+EOF
+    chmod +x "$fake_docker"
+
+    cat > "$outdir/.config" <<'EOF'
+BR2_SSTATE_CACHE=y
+BR2_SSTATE_CACHE_DIR="$(HOME)/sstate-cache-test-docker"
+EOF
+    local run_out
+    run_out=$(HOME="$fake_home" BR2_DOCKER="$fake_docker" \
+        "$TOPDIR/utils/docker-run" make O="$outdir" 2>/dev/null)
+    assert_eq "$(printf '%s\n' "$run_out" | grep -c "^BR2_SSTATE_CACHE_DIR=$fake_home/sstate-cache-test-docker$")" \
+        "1" "docker-run did not export the configured sstate cache directory"
+    printf '%s\n' "$run_out" | \
+        grep -Fq "type=bind,src=$fake_home/sstate-cache-test-docker,dst=$fake_home/sstate-cache-test-docker" \
+        || fail "docker-run did not mount the sstate cache directory"
+    [ -d "$fake_home/sstate-cache-test-docker" ] \
+        || fail "docker-run did not create the sstate cache directory"
+
+    local env_cache="$tmp/env-cache"
+    run_out=$(HOME="$fake_home" BR2_DOCKER="$fake_docker" \
+        BR2_SSTATE_CACHE_DIR="$env_cache" \
+        "$TOPDIR/utils/docker-run" true 2>/dev/null)
+    assert_eq "$(printf '%s\n' "$run_out" | grep -c "^BR2_SSTATE_CACHE_DIR=$env_cache$")" \
+        "1" "docker-run did not honor BR2_SSTATE_CACHE_DIR from environment"
+    printf '%s\n' "$run_out" | \
+        grep -Fq "type=bind,src=$env_cache,dst=$env_cache" \
+        || fail "docker-run did not mount BR2_SSTATE_CACHE_DIR from environment"
+    pass "docker-run mounts and exports the sstate cache directory"
+}
+
 test_manifest() {
     echo "== manifest helper unit tests"
     local tmp="$WORK/manifest"
@@ -1207,6 +1315,8 @@ main() {
         unit)
             test_compute_hash_real
             test_external_and_local_hash
+            test_host_env_hash
+            test_docker_run_cache_mount
             test_manifest
             test_relocate
             test_capture
@@ -1220,6 +1330,8 @@ main() {
         all)
             test_compute_hash_real
             test_external_and_local_hash
+            test_host_env_hash
+            test_docker_run_cache_mount
             test_manifest
             test_relocate
             test_capture

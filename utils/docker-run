@@ -97,6 +97,60 @@ if [ "${BR2_DL_DIR}" ]; then
     docker_opts+=( --env BR2_DL_DIR )
 fi
 
+# Share the sstate cache directory with the host. The environment variable
+# takes precedence; otherwise read the configured path from the Buildroot
+# configuration when sstate-cache is enabled.
+sstate_cache_dir="${BR2_SSTATE_CACHE_DIR:-}"
+if [ -z "${sstate_cache_dir}" ]; then
+    config_dir=""
+    for arg in "$@"; do
+        case "${arg}" in
+            O=*) config_dir="${arg#O=}" ;;
+        esac
+    done
+    if [ -n "${config_dir}" ]; then
+        case "${config_dir}" in
+            /*) ;;
+            *) config_dir="$(pwd)/${config_dir}" ;;
+        esac
+    fi
+    declare -a sstate_configs=()
+    [ -z "${config_dir}" ] || sstate_configs+=( "${config_dir}/.config" )
+    sstate_configs+=(
+        "${MAIN_DIR}/.config"
+        "$(pwd)/.config"
+        "${MAIN_DIR}/output/.config"
+    )
+    for config in "${sstate_configs[@]}"; do
+        [ -f "${config}" ] || continue
+        grep -qx 'BR2_SSTATE_CACHE=y' "${config}" || continue
+        sstate_cache_dir="$(
+            sed -n 's/^BR2_SSTATE_CACHE_DIR="\(.*\)"$/\1/p' "${config}" |
+                sed -n '1p'
+        )"
+        [ -n "${sstate_cache_dir}" ] ||
+            sstate_cache_dir='$(HOME)/.buildroot-sstate-cache'
+        break
+    done
+fi
+if [ -n "${sstate_cache_dir}" ]; then
+    sstate_cache_dir="${sstate_cache_dir//\$\(HOME\)/${HOME}}"
+    sstate_cache_dir="${sstate_cache_dir//\$\{HOME\}/${HOME}}"
+    sstate_cache_dir="${sstate_cache_dir//\$HOME/${HOME}}"
+    mkdir -p "${sstate_cache_dir}"
+    sstate_cache_dir="$(cd "${sstate_cache_dir}" && pwd -P)"
+    docker_opts+=( --env "BR2_SSTATE_CACHE_DIR=${sstate_cache_dir}" )
+    sstate_mount_needed=1
+    for mountpoint in "${mountpoints[@]}"; do
+        case "${sstate_cache_dir}" in
+            "${mountpoint}"|"${mountpoint}"/*) sstate_mount_needed=0 ;;
+        esac
+    done
+    if [ "${sstate_mount_needed}" -eq 1 ]; then
+        mountpoints+=( "${sstate_cache_dir}" )
+    fi
+fi
+
 # Testing the existence of the variable instead of a non-empty value
 # allows passing an empty BR2_EXTERNAL variable to disable currently
 # set external trees.

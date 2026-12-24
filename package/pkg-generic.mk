@@ -209,6 +209,7 @@ define sstate-compute-hash
 		--state-dir "$(SSTATE_STATE_DIR)" \
 		--log-dir "$(SSTATE_HASH_DIR)" \
 		--output "$(@D)/.sstate-hash" \
+		$(if $(filter host,$($(PKG)_TYPE)),--host-env,) \
 		$(foreach name,$(BR2_EXTERNAL_NAMES),--external-root '$(name)=$(BR2_EXTERNAL_$(name)_PATH)') \
 		$(if $(filter local,$($(PKG)_SITE_METHOD)), \
 			--local-src '$(call qstrip,$($(PKG)_SITE))', \
