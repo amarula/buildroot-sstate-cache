@@ -77,7 +77,7 @@
         <mxCell id="ttl25" value="Still runs on hit" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="43" y="322" width="499" height="25" as="geometry" />
         </mxCell>
-        <mxCell id="bdy26" value="download · extract · patch&#10;kconfig dotconfig / fixup&#10;&#10;Restored .files-list*.txt are reconstructed and feed&#10;package file lists and finalization." style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="bdy26" value="download/extract/patch or rsync&#10;kconfig dotconfig / fixup&#10;&#10;Restored .files-list*.txt are reconstructed and feed&#10;package file lists and finalization." style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="45" y="351" width="495" height="123" as="geometry" />
         </mxCell>
         <mxCell id="sk27" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#82b366;strokeWidth=1.5;" vertex="1" parent="1">
@@ -90,13 +90,13 @@
           <mxGeometry x="578" y="351" width="492" height="123" as="geometry" />
         </mxCell>
         <mxCell id="fb30" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fffdf0;strokeColor=#b85450;strokeWidth=1.5;dashed=1;dashPattern=6 4;" vertex="1" parent="1">
-          <mxGeometry x="35" y="500" width="1045" height="105" as="geometry" />
+          <mxGeometry x="35" y="495" width="1045" height="120" as="geometry" />
         </mxCell>
-        <mxCell id="ttl31" value="Fallback to MISS" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
-          <mxGeometry x="43" y="507" width="1029" height="24" as="geometry" />
+        <mxCell id="ttl31" value="Fallback to MISS / override exclusion" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="43" y="502" width="1029" height="24" as="geometry" />
         </mxCell>
-        <mxCell id="bdy32" value="Missing/corrupt manifest or artifact, restore failure, or relocation failure forces the normal build path.&#10;Manifest verification or restore failure drops the manifest; relocation failure clears the hit.&#10;host-patchelf is added as a dependency so relocated ELF files can be adjusted before any package is processed." style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
-          <mxGeometry x="45" y="535" width="1025" height="64" as="geometry" />
+        <mxCell id="bdy32" value="Missing/corrupt manifest or artifact, restore failure, or relocation failure forces the normal build path.&#10;Manifest verification or restore failure drops the manifest; relocation failure clears the hit.&#10;host-patchelf is added as a dependency so relocated ELF files can be adjusted before any package is processed.&#10;Packages using OVERRIDE_SRCDIR, and recursively all their dependents, bypass the cache and build normally." style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=11;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="45" y="530" width="1025" height="79" as="geometry" />
         </mxCell>
       </root>
     </mxGraphModel>

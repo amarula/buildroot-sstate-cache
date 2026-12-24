@@ -44,19 +44,27 @@ If you want to get rid of the entire cache, simply remove this directory.
 For each package, Buildroot computes a canonical, path-independent SHA256
 signature from the following inputs:
 
-. All +.mk+ and +.hash+ files in the package directory (the recipe)
-. All patch files applied to the package, including patches from
+. The entire package directory tree, recursively: +.mk+ and +.hash+
+  recipes, patches, configuration files and package-local assets,
+  including file modes, symbolic links and directory entries
+. All downloaded patches applied to the package, including patches from
   +BR2_GLOBAL_PATCH_DIR+
 . Extra files referenced by the package configuration, such as kconfig
-  files and fragments, custom DTS files and the kernel custom logo
+  files and fragments, custom DTS files, the kernel custom logo, and
+  files declared through +<PKG>_EXTRA_SOURCES+ (or the legacy
+  +<PKG>_SSTATE_EXTRA_FILES+ alias)
 . A targeted subset of Buildroot configuration variables that affect
   binary build output (architecture, compiler and toolchain settings,
   optimization and hardening options, debug/strip settings, init system,
-  global patch directory, etc.). Package-specific configuration options
-  are matched using the package name, so adding or removing unrelated
-  packages does not invalidate the cache.
-. The source tarball, extra downloads, or the content of an
-  +_OVERRIDE_SRCDIR+ tree
+  global patch directory, etc.), plus non-path +BR2_EXTERNAL_*+ options.
+  Package-specific configuration options are matched using the package
+  name, so adding or removing unrelated packages does not invalidate the
+  cache.
+. The source tarball and extra downloads, the content of a local
+  +SITE_METHOD=local+ source tree, or an override source tree for unit
+  testing of the hash helper
+. The contents of the package override file (+local.mk+) and each
+  external tree's +external.mk+ when present
 . The exact state signatures of all recursive dependencies. If a
   dependency's recipe, configuration, source or own dependencies change,
   all packages depending on it automatically get a new signature.
@@ -137,6 +145,54 @@ before any package is restored.
 Root filesystem images and other final images are generated at the end
 of the build from the restored target and images directory contents.
 
+[[sstate-cache-external]]
+===== External projects and package overrides
+
+External trees (+BR2_EXTERNAL+) are supported as first-class package
+sources. Paths under an external tree are canonicalized as
++@EXTERNAL@/<tree-name>/<relative-path>+ in the signature and debug log,
+so moving an external tree to another directory or building it from a
+different checkout path does not invalidate the cache when the content
+is unchanged. The external tree's +external.mk+ and non-path
++BR2_EXTERNAL_*+ configuration values are included in package
+signatures; +BR2_EXTERNAL_<name>_PATH+ and +BR2_EXTERNAL_<name>_DESC+
+are intentionally excluded to preserve path independence.
+
+Package-local files (install helpers, configuration templates, patches
+and other assets) are covered automatically by the recursive package
+directory hash. Files outside the package directory that affect the
+result must be declared with +<PKG>_EXTRA_SOURCES+; the legacy
++<PKG>_SSTATE_EXTRA_FILES+ name is still accepted. This is already used
+for custom Linux/U-Boot/ARM Trusted Firmware DTS files and the custom
+kernel logo.
+
+Local-site packages (+SITE_METHOD = local+) are cacheable: their
++_SITE+ source tree is hashed alongside the package recipe and config,
+ignoring VCS metadata in the same way as the rsync step. The rsync step
+still runs on a cache hit so the source remains available in the build
+directory.
+
+User overrides defined through +local.mk+ / +BR2_PACKAGE_OVERRIDE_FILE+
+(+<PKG>_OVERRIDE_SRCDIR+) are deliberately **not cached**. The
+overridden package is marked as excluded, and that exclusion propagates
+to every package that recursively depends on it for the current build.
+Those packages follow the normal build and install path but neither
+restore from nor publish to sstate-cache. This avoids caching artifacts
+built against a developer's private source tree. The override file and
++external.mk+ contents are hashed conservatively, so changing them
+invalidates cached packages even if the changed make logic concerns a
+different package.
+
+Explicit package rebuild targets (+<pkg>-rebuild+, +<pkg>-reconfigure+
+and +<pkg>-reinstall+) bypass cache lookup for that package, recompute
+its signature before publishing new artifacts and do not force the
+configure step to rerun on a plain rebuild.
+
+Note that Buildroot itself does not allow an external tree to replace a
+built-in package recipe by defining the same package name a second
+time; use global patches, a local override or the Buildroot tree fork
+for that.
+
 [[sstate-cache-limitations]]
 ===== Known limitations
 
@@ -148,8 +204,16 @@ of the build from the restored target and images directory contents.
   supported and sstate-cache is disabled in Kconfig when they are
   enabled.
 * Packages whose build depends on files outside the package directory
-  must expose those files through +<PKG>_SSTATE_EXTRA_FILES+ so that
-  changing them invalidates the package signature.
+  must expose those files through +<PKG>_EXTRA_SOURCES+ (or the legacy
+  +<PKG>_SSTATE_EXTRA_FILES+ alias) so that changing them invalidates the
+  package signature.
+* Packages using +OVERRIDE_SRCDIR+ and their recursive dependents bypass
+  sstate-cache by design; overriding a widely depended-on package
+  therefore reduces cache reuse for that build.
+* Immediately replacing the contents of a pre-installed external
+  toolchain directory in place is not detected by the signature;
+  external toolchain configuration values are hashed, but use a new cache
+  if the toolchain contents are swapped in place.
 * The first build after enabling sstate-cache populates the cache and has
   no speed benefit. Benefits appear from the second build onwards.
 
@@ -161,9 +225,9 @@ from cache (cache hit), inspect the debug log file:
 
 ----
 $ cat ~/.buildroot-sstate-cache/hashes/linux-<hash>.log
-schema sstate-hash-v4
-section recipe
-file boot/linux/linux.mk <sha256>
+schema sstate-hash-v5
+section package-dir
+file boot/linux/linux.mk 644 <sha256>
 ...
 section patches
 patch ... <sha256>
