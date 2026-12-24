@@ -25,11 +25,16 @@ DEFCONFIG="$TOPDIR/configs/sstate-cache-test_defconfig"
 JOBS="${JOBS:-8}"
 
 WORK=""
-RECIPE_ORIG=""
-RECIPE_BACKUP=""
+RECIPE_ORIG=()
+RECIPE_BACKUP=()
 cleanup() {
-    if [ -n "$RECIPE_ORIG" ] && [ -f "$RECIPE_BACKUP" ]; then
-        cp -a "$RECIPE_BACKUP" "$RECIPE_ORIG"
+    local i
+    if [ "${#RECIPE_ORIG[@]}" -gt 0 ]; then
+        for i in "${!RECIPE_ORIG[@]}"; do
+            if [ -f "${RECIPE_BACKUP[$i]}" ]; then
+                cp -a "${RECIPE_BACKUP[$i]}" "${RECIPE_ORIG[$i]}"
+            fi
+        done
     fi
     if [ -n "$WORK" ] && [ -d "$WORK" ]; then
         if [ "${SSTATE_TEST_KEEP:-0}" = "1" ]; then
@@ -43,16 +48,21 @@ trap cleanup EXIT
 
 backup_file() {
     local path="$1"
-    RECIPE_ORIG="$path"
-    RECIPE_BACKUP="$WORK/backup.$(basename "$path")"
-    cp -a "$path" "$RECIPE_BACKUP"
+    local backup
+    backup="$WORK/backup.$(basename "$path").${#RECIPE_ORIG[@]}"
+    cp -a "$path" "$backup"
+    RECIPE_ORIG+=("$path")
+    RECIPE_BACKUP+=("$backup")
 }
 
 restore_file() {
-    if [ -n "$RECIPE_ORIG" ]; then
-        cp -a "$RECIPE_BACKUP" "$RECIPE_ORIG"
-        RECIPE_ORIG=""
-        RECIPE_BACKUP=""
+    local i
+    if [ "${#RECIPE_ORIG[@]}" -gt 0 ]; then
+        for i in "${!RECIPE_ORIG[@]}"; do
+            cp -a "${RECIPE_BACKUP[$i]}" "${RECIPE_ORIG[$i]}"
+        done
+        RECIPE_ORIG=()
+        RECIPE_BACKUP=()
     fi
 }
 
@@ -495,9 +505,9 @@ build_config() {
 }
 
 clean_and_build() {
-    local out="$1" log="$2"
+    local out="$1" log="$2" cache="${3:-$CACHE}"
     make -s -C "$TOPDIR" O="$out" clean > "$log.clean" 2>&1
-    if ! BR2_SSTATE_CACHE_DIR="$CACHE" make -C "$TOPDIR" O="$out" -j"$JOBS" \
+    if ! BR2_SSTATE_CACHE_DIR="$cache" make -C "$TOPDIR" O="$out" -j"$JOBS" \
         > "$log" 2>&1; then
         tail -60 "$log" >&2
         fail "clean_and_build failed for $out"
@@ -752,6 +762,77 @@ test_smoke() {
     verify_cache_manifests "$concache" >/dev/null
     pass "two concurrent cold builds shared the cache and published valid manifests"
 
+    echo "-- package version bump cascades to dependents only"
+    local alt_ver="1.3.2"
+    local alt_tar="$TOPDIR/dl/libzlib/zlib-$alt_ver.tar.xz"
+    if [ ! -f "$alt_tar" ]; then
+        echo "SKIP: alternate source tarball not available: $alt_tar"
+    else
+        local bumpdef="$tmp/defconfig-bump"
+        local bumpout="$tmp/cfg-bump"
+        local bumpcache="$tmp/cache-bump"
+        { cat "$DEFCONFIG"; printf '\nBR2_PACKAGE_LIBARCHIVE=y\n'; } > "$bumpdef"
+        build_config "$bumpout" "$tmp/bump-cold.log" "$bumpcache" "$bumpdef"
+        snapshot_hashes "$bumpout" "$tmp/bump-hashes-before.txt"
+
+        local alt_sha
+        alt_sha=$(sha256sum "$alt_tar" | awk '{print $1}')
+        backup_file "$TOPDIR/package/libzlib/libzlib.mk"
+        backup_file "$TOPDIR/package/libzlib/libzlib.hash"
+        sed -i "s/^LIBZLIB_VERSION = .*/LIBZLIB_VERSION = $alt_ver/" \
+            "$TOPDIR/package/libzlib/libzlib.mk"
+        sed -i "s|^sha256  .*  zlib-[^ ]*\\.tar\\.xz|sha256  $alt_sha  zlib-$alt_ver.tar.xz|" \
+            "$TOPDIR/package/libzlib/libzlib.hash"
+        clean_and_build "$bumpout" "$tmp/bump-rebuild.log" "$bumpcache"
+        restore_file
+        snapshot_hashes "$bumpout" "$tmp/bump-hashes-after.txt"
+
+        local lz_old lz_new zl_old zl_new la_old la_new bb_old bb_new hm_old hm_new
+        lz_old=$(hash_of "$tmp/bump-hashes-before.txt" libzlib)
+        lz_new=$(hash_of "$tmp/bump-hashes-after.txt" libzlib)
+        zl_old=$(hash_of "$tmp/bump-hashes-before.txt" zlib)
+        zl_new=$(hash_of "$tmp/bump-hashes-after.txt" zlib)
+        la_old=$(hash_of "$tmp/bump-hashes-before.txt" libarchive)
+        la_new=$(hash_of "$tmp/bump-hashes-after.txt" libarchive)
+        bb_old=$(hash_of "$tmp/bump-hashes-before.txt" busybox)
+        bb_new=$(hash_of "$tmp/bump-hashes-after.txt" busybox)
+        hm_old=$(hash_of "$tmp/bump-hashes-before.txt" host-makedevs)
+        hm_new=$(hash_of "$tmp/bump-hashes-after.txt" host-makedevs)
+        assert_ne "$lz_old" "$lz_new" \
+            "libzlib hash must change after version bump"
+        assert_ne "$zl_old" "$zl_new" \
+            "virtual zlib hash must change after provider version bump"
+        assert_ne "$la_old" "$la_new" \
+            "libarchive hash must change after zlib version bump"
+        assert_eq "$bb_old" "$bb_new" \
+            "unrelated busybox hash must not change after version bump"
+        assert_eq "$hm_old" "$hm_new" \
+            "unrelated host-makedevs hash must not change after version bump"
+
+        local changed
+        changed=$(join "$tmp/bump-hashes-before.txt" "$tmp/bump-hashes-after.txt" | \
+            awk '$2 != $3 { print $1 }' | LC_ALL=C sort | tr '\n' ' ' | \
+            sed 's/ $//')
+        assert_eq "$changed" "libarchive libzlib zlib" \
+            "version bump invalidated the wrong package set"
+
+        grep -aq ">>> libzlib .* Building" "$tmp/bump-rebuild.log" \
+            || fail "libzlib was not rebuilt after version bump"
+        grep -aq ">>> libarchive .* Building" "$tmp/bump-rebuild.log" \
+            || fail "libarchive was not rebuilt after zlib version bump"
+        if grep -aq ">>> libzlib .* sstate cache hit" "$tmp/bump-rebuild.log"; then
+            fail "libzlib unexpectedly hit cache after version bump"
+        fi
+        if grep -aq ">>> libarchive .* sstate cache hit" "$tmp/bump-rebuild.log"; then
+            fail "libarchive unexpectedly hit cache after zlib version bump"
+        fi
+        grep -aq ">>> busybox .* sstate cache hit" "$tmp/bump-rebuild.log" \
+            || fail "unrelated busybox did not hit cache after version bump"
+        grep -aq ">>> host-makedevs .* sstate cache hit" "$tmp/bump-rebuild.log" \
+            || fail "unrelated host-makedevs did not hit cache after version bump"
+        verify_cache_manifests "$bumpcache" >/dev/null
+        pass "version bump rebuilt libzlib, virtual zlib and libarchive; unrelated packages stayed cached"
+    fi
 }
 
 # ---------------------------------------------------------------------------
