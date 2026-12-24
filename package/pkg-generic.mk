@@ -209,17 +209,41 @@ define sstate-compute-hash
 		--state-dir "$(SSTATE_STATE_DIR)" \
 		--log-dir "$(SSTATE_HASH_DIR)" \
 		--output "$(@D)/.sstate-hash" \
-		$(if $($(PKG)_SOURCE),--source "$($(PKG)_DL_DIR)/$($(PKG)_SOURCE)",) \
-		$(if $($(PKG)_OVERRIDE_SRCDIR),--override-src "$(call qstrip,$($(PKG)_OVERRIDE_SRCDIR))",) \
-		$(foreach dir,$(call pkg-patches-dirs,$(PKG)), \
-			$(foreach p,$(sort $(wildcard $(dir)/*.patch)),--patch '$(p)')) \
-		$(foreach p,$(sort $($(PKG)_PATCH)), \
-			$(if $(findstring ://,$(p)), \
-				--patch '$($(PKG)_DL_DIR)/$(notdir $(p))', \
-				--patch '$(p)')) \
-		$(foreach f,$(sort $($(PKG)_SSTATE_EXTRA_FILES)),--extra-file '$(f)') \
-		$(foreach e,$($(PKG)_EXTRA_DOWNLOADS),--extra-source "$($(PKG)_DL_DIR)/$(notdir $(e))") \
+		$(foreach name,$(BR2_EXTERNAL_NAMES),--external-root '$(name)=$(BR2_EXTERNAL_$(name)_PATH)') \
+		$(if $(filter local,$($(PKG)_SITE_METHOD)), \
+			--local-src '$(call qstrip,$($(PKG)_SITE))', \
+			$(if $($(PKG)_SOURCE),--source "$($(PKG)_DL_DIR)/$($(PKG)_SOURCE)",) \
+			$(if $($(PKG)_OVERRIDE_SRCDIR),--override-src "$(call qstrip,$($(PKG)_OVERRIDE_SRCDIR))",) \
+			$(foreach dir,$(call pkg-patches-dirs,$(PKG)), \
+				$(foreach p,$(sort $(wildcard $(dir)/*.patch)),--patch '$(p)')) \
+			$(foreach p,$(sort $($(PKG)_PATCH)), \
+				$(if $(findstring ://,$(p)), \
+					--patch '$($(PKG)_DL_DIR)/$(notdir $(p))', \
+					--patch '$(p)')) \
+			$(foreach e,$($(PKG)_EXTRA_DOWNLOADS),--extra-source "$($(PKG)_DL_DIR)/$(notdir $(e))")) \
+		$(foreach f,$(sort $($(PKG)_SSTATE_EXTRA_FILES) $($(PKG)_EXTRA_SOURCES)),--extra-file '$(f)') \
+		$(if $(wildcard $(PACKAGE_OVERRIDE_FILE)),--extra-file '$(PACKAGE_OVERRIDE_FILE)') \
+		$(foreach name,$(BR2_EXTERNAL_NAMES),$(if $(wildcard $(BR2_EXTERNAL_$(name)_PATH)/external.mk),--extra-file '$(BR2_EXTERNAL_$(name)_PATH)/external.mk')) \
 		$(foreach dep,$($(PKG)_FINAL_RECURSIVE_DEPENDENCIES),--dep $(dep))
+endef
+
+# sstate-package-excluded
+# Determine whether this package must bypass the cache because it is a user
+# override or one of its recursive dependencies is excluded. Sets shell
+# variable SSTATE_PACKAGE_EXCLUDED to "yes" or "no".
+define sstate-package-excluded
+		SSTATE_PACKAGE_EXCLUDED="no"; \
+		if [ -n "$(call qstrip,$($(PKG)_OVERRIDE_SRCDIR))" ]; then \
+			SSTATE_PACKAGE_EXCLUDED="yes"; \
+		fi; \
+		if [ "$${SSTATE_PACKAGE_EXCLUDED}" = "no" ]; then \
+			for SSTATE_DEP in $($(PKG)_FINAL_RECURSIVE_DEPENDENCIES); do \
+				if [ -f "$(SSTATE_STATE_DIR)/$${SSTATE_DEP}.excluded" ]; then \
+					SSTATE_PACKAGE_EXCLUDED="yes"; \
+					break; \
+				fi; \
+			done; \
+		fi
 endef
 
 # sstate-check-cache
@@ -518,23 +542,39 @@ $(BUILD_DIR)/%/.stamp_downloaded:
 # steps so dependency signatures are deterministic.
 $(BUILD_DIR)/%/.stamp_sstate_checked:
 	$(Q)if [ "$(BR2_SSTATE_CACHE)" = "y" ]; then \
-		rm -f "$(@D)/.sstate-hit"; \
-		$(call sstate-compute-hash) || exit 1; \
-		echo "$($(PKG)_NAME)" > "$(@D)/.sstate-pkgname"; \
-		mkdir -p "$(SSTATE_DIR)"; \
-		SSTATE_HASH=$$(cat "$(@D)/.sstate-hash"); \
-		exec 9>"$(SSTATE_DIR)/.lock-$($(PKG)_NAME)-$${SSTATE_HASH}"; \
-		flock -x 9; \
-		if $(call sstate-check-cache); then \
-			$(call MESSAGE,"sstate cache hit - restoring artifacts"); \
-			if $(call sstate-restore-all) && $(call sstate-relocate); then \
-				touch "$(@D)/.sstate-hit"; \
-			else \
-				rm -f "$(SSTATE_DIR)/$($(PKG)_NAME)-$${SSTATE_HASH}.manifest"; \
-				echo "WARNING: sstate restore or relocation failed for $($(PKG)_NAME) - rebuilding" >&2; \
+		rm -f "$(@D)/.sstate-hit" "$(@D)/.sstate-excluded"; \
+		mkdir -p "$(SSTATE_STATE_DIR)" "$(SSTATE_DIR)"; \
+		$(call sstate-package-excluded); \
+		if [ "$${SSTATE_PACKAGE_EXCLUDED}" = "yes" ]; then \
+			rm -f "$(@D)/.sstate-hash" "$(@D)/.sstate-force-miss" \
+				"$(SSTATE_STATE_DIR)/$($(PKG)_NAME).hash"; \
+			: > "$(SSTATE_STATE_DIR)/$($(PKG)_NAME).excluded"; \
+			touch "$(@D)/.sstate-excluded"; \
+		else \
+			rm -f "$(SSTATE_STATE_DIR)/$($(PKG)_NAME).excluded"; \
+			$(call sstate-compute-hash) || exit 1; \
+			echo "$($(PKG)_NAME)" > "$(@D)/.sstate-pkgname"; \
+			SSTATE_FORCE_MISS="no"; \
+			if [ -f "$(@D)/.sstate-force-miss" ]; then \
+				SSTATE_FORCE_MISS="yes"; \
+				rm -f "$(@D)/.sstate-force-miss"; \
+			fi; \
+			if [ "$${SSTATE_FORCE_MISS}" = "no" ]; then \
+				SSTATE_HASH=$$(cat "$(@D)/.sstate-hash"); \
+				exec 9>"$(SSTATE_DIR)/.lock-$($(PKG)_NAME)-$${SSTATE_HASH}"; \
+				flock -x 9; \
+				if $(call sstate-check-cache); then \
+					$(call MESSAGE,"sstate cache hit - restoring artifacts"); \
+					if $(call sstate-restore-all) && $(call sstate-relocate); then \
+						touch "$(@D)/.sstate-hit"; \
+					else \
+						rm -f "$(SSTATE_DIR)/$($(PKG)_NAME)-$${SSTATE_HASH}.manifest"; \
+						echo "WARNING: sstate restore or relocation failed for $($(PKG)_NAME) - rebuilding" >&2; \
+					fi; \
+				fi; \
+				flock -u 9 || true; \
 			fi; \
 		fi; \
-		flock -u 9 || true; \
 	fi
 	$(Q)touch $@
 
@@ -643,7 +683,7 @@ $(BUILD_DIR)/%/.stamp_installed:
 		$(call pkg_size_after,$(BINARIES_DIR),-images) || exit 1; \
 		$(call pkg_size_after,$(HOST_DIR),-host) || exit 1; \
 		$(call check_bin_arch) || exit 1; \
-		if [ "$(BR2_SSTATE_CACHE)" = "y" ]; then \
+		if [ "$(BR2_SSTATE_CACHE)" = "y" ] && [ ! -f "$(@D)/.sstate-excluded" ]; then \
 			HASH=$$(cat "$(@D)/.sstate-hash"); \
 			mkdir -p "$(SSTATE_DIR)"; \
 			exec 8>"$(SSTATE_DIR)/.lock-$($(PKG)_NAME)-$${HASH}"; \
@@ -1129,6 +1169,7 @@ $(2)_TARGET_SOURCE =		$$($(2)_DIR)/.stamp_downloaded
 $(2)_TARGET_ACTUAL_SOURCE =	$$($(2)_DIR)/.stamp_actual_downloaded
 $(2)_TARGET_DIRCLEAN =		$$($(2)_DIR)/.stamp_dircleaned
 $(2)_TARGET_SSTATE_CHECKED =	$$($(2)_DIR)/.stamp_sstate_checked
+$(2)_RSYNC_SRCDIR =		$$(or $$($(2)_OVERRIDE_SRCDIR),$$(call qstrip,$$($(2)_SITE)))
 
 # sstate-cache: per-package state files (virtual packages have no build output)
 ifeq ($$(BR2_SSTATE_CACHE),y)
@@ -1260,8 +1301,8 @@ ifeq ($$(BR2_SSTATE_CACHE),y)
 $(1)-sstate-checked:		$$($(2)_TARGET_SSTATE_CHECKED)
 $$($(2)_TARGET_SSTATE_CHECKED): | $$(patsubst %,%-sstate-checked,$$($(2)_FINAL_RECURSIVE_DEPENDENCIES))
 $$($(2)_TARGET_SSTATE_CHECKED): | $$($(2)_TARGET_SOURCE)
-$$($(2)_TARGET_EXTRACT):	$$($(2)_TARGET_SSTATE_CHECKED)
-$$($(2)_TARGET_CONFIGURE):	$$($(2)_TARGET_SSTATE_CHECKED)
+$$($(2)_TARGET_EXTRACT):	| $$($(2)_TARGET_SSTATE_CHECKED)
+$$($(2)_TARGET_CONFIGURE):	| $$($(2)_TARGET_SSTATE_CHECKED)
 endif
 
 $(1)-depends:		$$($(2)_FINAL_ALL_DEPENDENCIES)
@@ -1294,6 +1335,13 @@ else
 # can remove the stamp file without triggering the configure step.
 $$($(2)_TARGET_CONFIGURE): | $$($(2)_TARGET_RSYNC)
 
+ifeq ($$(BR2_SSTATE_CACHE),y)
+$(1)-sstate-checked:		$$($(2)_TARGET_SSTATE_CHECKED)
+$$($(2)_TARGET_SSTATE_CHECKED): | $$(patsubst %,%-sstate-checked,$$($(2)_FINAL_RECURSIVE_DEPENDENCIES))
+$$($(2)_TARGET_SSTATE_CHECKED): | $$($(2)_TARGET_RSYNC)
+$$($(2)_TARGET_CONFIGURE): | $$($(2)_TARGET_SSTATE_CHECKED)
+endif
+
 $(1)-depends:		$$($(2)_FINAL_DEPENDENCIES)
 
 $(1)-patch:		$(1)-rsync
@@ -1308,7 +1356,7 @@ $(1)-legal-info: | $(BR2_GZIP_HOST_DEPENDENCY) $(BR2_TAR_HOST_DEPENDENCY)
 
 
 $(1)-external-deps:
-	@echo "file://$$($(2)_OVERRIDE_SRCDIR)"
+	@echo "file://$$($(2)_RSYNC_SRCDIR)"
 endif
 
 $(1)-show-version:
@@ -1367,6 +1415,11 @@ endif
 				rm -f $$($(2)_TARGET_CONFIGURE); \
 			fi
 			rm -f $$($(2)_DIR)/.sstate-hit
+ifeq ($$(BR2_SSTATE_CACHE),y)
+			mkdir -p $$($(2)_DIR)
+			rm -f $$($(2)_TARGET_SSTATE_CHECKED) $$($(2)_DIR)/.sstate-hash
+			touch $$($(2)_DIR)/.sstate-force-miss
+endif
 
 $(1)-reinstall:		$(1)-clean-for-reinstall .WAIT $(1)
 
@@ -1390,7 +1443,7 @@ $$($(2)_TARGET_INSTALL_HOST):		PKG=$(2)
 $$($(2)_TARGET_BUILD):			PKG=$(2)
 $$($(2)_TARGET_CONFIGURE):		PKG=$(2)
 $$($(2)_TARGET_CONFIGURE):		NAME=$(1)
-$$($(2)_TARGET_RSYNC):			SRCDIR=$$(or $$($(2)_OVERRIDE_SRCDIR),$$(call qstrip,$$($(2)_SITE)))
+$$($(2)_TARGET_RSYNC):			SRCDIR=$$($(2)_RSYNC_SRCDIR)
 $$($(2)_TARGET_RSYNC):			RSYNC_EXCLUSIONS=$$(if $$($(2)_OVERRIDE_SRCDIR),$$($(2)_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS))
 $$($(2)_TARGET_RSYNC):			PKG=$(2)
 $$($(2)_TARGET_PATCH):			PKG=$(2)
@@ -1455,13 +1508,13 @@ else
 endif # license files
 
 ifeq ($$($(2)_REDISTRIBUTE),YES)
-ifneq ($$($(2)_OVERRIDE_SRCDIR),)
+ifneq ($$(or $$($(2)_OVERRIDE_SRCDIR),$$(filter local,$$($(2)_SITE_METHOD))),)
 # local/override packages: copy it and archive the copy
 	@echo "Package is of type local or override, archive sources"
 	$$(Q)rm -rf  $$($(2)_BUILDDIR)/.legal-info-rsync
 	$$(Q)mkdir -p  $$($(2)_BUILDDIR)/.legal-info-rsync
 	$$(Q)rsync -au --chmod=u=rwX,go=rX $$(RSYNC_VCS_EXCLUSIONS) \
-		$$(call qstrip,$$($(2)_OVERRIDE_SRCDIR))/ \
+		$$($(2)_RSYNC_SRCDIR)/ \
 		 $$($(2)_BUILDDIR)/.legal-info-rsync/
 	$$(call prepare-per-package-directory,$$(BR2_GZIP_HOST_DEPENDENCY) $$(BR2_TAR_HOST_DEPENDENCY))
 	$$(Q)mkdir -p $$($(2)_REDIST_SOURCES_DIR)
