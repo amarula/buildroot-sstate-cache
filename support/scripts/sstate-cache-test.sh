@@ -5,7 +5,7 @@
 #   sstate-cache-test.sh unit      Run fast unit tests (hash + manifest + capture)
 #   sstate-cache-test.sh smoke     Build the minimal test config cold/warm/cross-O
 #   sstate-cache-test.sh ppd       Test parallel builds with per-package directories
-#   sstate-cache-test.sh external  Test external trees, local site and overrides
+#   sstate-cache-test.sh external  Test external trees, local site, overrides and PPD
 #   sstate-cache-test.sh all       Run unit, smoke, ppd and external tests
 #
 # Environment:
@@ -1460,6 +1460,98 @@ EOF
     fi
     verify_cache_manifests "$ovcache" >/dev/null
     pass "override package and recursive dependents bypass cache; unrelated packages hit"
+
+    echo "-- PPD external tree cold build"
+    local ppddef="$tmp/defconfig-ext-ppd"
+    { cat "$def"; printf '\nBR2_PER_PACKAGE_DIRECTORIES=y\n'; } > "$ppddef"
+    local pextout="$tmp/out-ext-ppd-a"
+    local pextout2="$tmp/out-ext-ppd-b"
+    local pextcache="$tmp/cache-ext-ppd"
+    local ppd_moved="$tmp/tree-ppd-moved"
+    build_config "$pextout" "$tmp/ext-ppd-cold.log" "$pextcache" "$ppddef" "$moved"
+    grep -q '^BR2_PER_PACKAGE_DIRECTORIES=y$' "$pextout/.config" \
+        || fail "PPD was not enabled in external PPD build config"
+    grep -q '^BR2_SSTATE_CACHE=y$' "$pextout/.config" \
+        || fail "sstate-cache was not enabled in external PPD build config"
+    if grep -RFq "$tmp" "$pextcache/hashes"/*.log; then
+        fail "absolute external tree path leaked into PPD hash logs"
+    fi
+    verify_cache_manifests "$pextcache" >/dev/null
+    assert_eq "$(cat "$pextout/target/usr/share/ext-local/built.txt")" \
+        "$(printf 'payload v1\nsub data v1')" \
+        "external local-site package PPD build output is wrong"
+    assert_eq "$(cat "$pextout/target/usr/share/ext-app/app.txt")" "app v1" \
+        "external dependent package PPD build output is wrong"
+    [ -d "$pextout/per-package/ext-local/target" ] \
+        || fail "ext-local per-package target directory was not created"
+    [ -d "$pextout/per-package/ext-app/target" ] \
+        || fail "ext-app per-package target directory was not created"
+    pass "external tree packages built and cached under PPD"
+
+    echo "-- PPD external tree moved to a second output directory"
+    snapshot_hashes "$pextout" "$tmp/ext-ppd-hashes-before.txt"
+    mv "$pextout" "$pextout-retired"
+    mv "$moved" "$ppd_moved"
+    build_config "$pextout2" "$tmp/ext-ppd-cross.log" "$pextcache" \
+        "$ppddef" "$ppd_moved"
+    snapshot_hashes "$pextout2" "$tmp/ext-ppd-hashes-after.txt"
+    diff -u "$tmp/ext-ppd-hashes-before.txt" "$tmp/ext-ppd-hashes-after.txt" \
+        || fail "external tree hashes changed after moving tree/output under PPD"
+    assert_hits_were_restore_only "$tmp/ext-ppd-cross.log"
+    if grep -aq "WARNING: sstate relocation failed" "$tmp/ext-ppd-cross.log"; then
+        fail "external PPD cross-output build reported a relocation failure"
+    fi
+    assert_relocated "$pextout" "$pextout2"
+    assert_eq "$(cat "$pextout2/target/usr/share/ext-local/built.txt")" \
+        "$(printf 'payload v1\nsub data v1')" \
+        "external local-site package PPD cross-output output is wrong"
+    assert_eq "$(cat "$pextout2/target/usr/share/ext-app/app.txt")" "app v1" \
+        "external dependent package PPD cross-output output is wrong"
+    pass "moved external tree and cross-output build restored from cache under PPD"
+
+    echo "-- PPD OVERRIDE_SRCDIR package and dependents bypass cache"
+    local ovppdout="$tmp/out-ov-ppd"
+    local ovppdcache="$tmp/cache-ov-ppd"
+    make -s -C "$TOPDIR" O="$ovppdout" BR2_DEFCONFIG="$ppddef" \
+        BR2_EXTERNAL="$ppd_moved" defconfig > "$tmp/ov-ppd-def.log" 2>&1
+    grep -q '^BR2_PER_PACKAGE_DIRECTORIES=y$' "$ovppdout/.config" \
+        || fail "PPD was not enabled in external PPD override config"
+    printf 'EXT_LOCAL_OVERRIDE_SRCDIR = %s\n' "$ovsrc" > "$ovppdout/local.mk"
+    if ! BR2_SSTATE_CACHE_DIR="$ovppdcache" make -C "$TOPDIR" O="$ovppdout" \
+        BR2_EXTERNAL="$ppd_moved" -j"$JOBS" > "$tmp/ov-ppd-cold.log" 2>&1; then
+        tail -60 "$tmp/ov-ppd-cold.log" >&2
+        fail "PPD override cold build failed"
+    fi
+    if compgen -G "$ovppdcache/ext-local-*.manifest" >/dev/null || \
+       compgen -G "$ovppdcache/ext-app-*.manifest" >/dev/null; then
+        fail "PPD overridden package or dependent published a cache manifest"
+    fi
+    compgen -G "$ovppdout/build/ext-local*/.sstate-excluded" >/dev/null \
+        || fail "PPD overridden package lacks exclusion marker"
+    compgen -G "$ovppdout/build/ext-app*/.sstate-excluded" >/dev/null \
+        || fail "PPD dependent of overridden package lacks exclusion marker"
+    assert_eq "$(cat "$ovppdout/target/usr/share/ext-local/built.txt")" \
+        "$(printf 'override payload\noverride sub')" \
+        "PPD overridden package did not use override source"
+    verify_cache_manifests "$ovppdcache" >/dev/null
+
+    clean_and_build "$ovppdout" "$tmp/ov-ppd-warm.log" "$ovppdcache" "$ppd_moved"
+    grep -aq ">>> busybox .* sstate cache hit" "$tmp/ov-ppd-warm.log" \
+        || fail "PPD unrelated package did not hit cache with override active"
+    grep -aq ">>> ext-local .* Building" "$tmp/ov-ppd-warm.log" \
+        || fail "PPD overridden package was not rebuilt"
+    grep -aq ">>> ext-app .* Building" "$tmp/ov-ppd-warm.log" \
+        || fail "PPD dependent of overridden package was not rebuilt"
+    if grep -aq ">>> ext-local .* sstate cache hit" "$tmp/ov-ppd-warm.log" || \
+       grep -aq ">>> ext-app .* sstate cache hit" "$tmp/ov-ppd-warm.log"; then
+        fail "PPD overridden package or dependent unexpectedly hit cache"
+    fi
+    if compgen -G "$ovppdcache/ext-local-*.manifest" >/dev/null || \
+       compgen -G "$ovppdcache/ext-app-*.manifest" >/dev/null; then
+        fail "PPD overridden package or dependent published a cache manifest"
+    fi
+    verify_cache_manifests "$ovppdcache" >/dev/null
+    pass "PPD override package and recursive dependents bypass cache; unrelated packages hit"
 }
 
 # ---------------------------------------------------------------------------
