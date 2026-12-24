@@ -286,6 +286,115 @@ EOF
     pass "package config token matching uses underscore boundaries"
 }
 
+test_external_and_local_hash() {
+    echo "== external tree and local source hash tests"
+    local tmp="$WORK/ext-hash"
+    local tree_a="$tmp/a/MYTREE"
+    local tree_b="$tmp/b/MYTREE"
+    local state="$tmp/state"
+    local logs="$tmp/logs"
+    mkdir -p "$state" "$logs"
+    printf '1111111111111111111111111111111111111111111111111111111111111111\n' \
+        > "$state/depa.hash"
+
+    local t
+    for t in "$tree_a" "$tree_b"; do
+        mkdir -p "$t/package/demo/empty" "$t/package/demo/sub" \
+            "$t/src/sub" "$t/src/.git"
+        cat > "$t/package/demo/demo.mk" <<'EOF'
+DEMO_VERSION = 1.0
+DEMO_SITE = /some/path
+DEMO_SITE_METHOD = local
+EOF
+        printf 'aux data\n' > "$t/package/demo/sub/asset.txt"
+        printf '#!/bin/sh\necho aux\n' > "$t/package/demo/aux.sh"
+        chmod 755 "$t/package/demo/aux.sh"
+        printf 'include $(sort $(wildcard $(BR2_EXTERNAL_MYTREE_PATH)/package/*/*.mk))\n' \
+            > "$t/external.mk"
+        printf 'source\n' > "$t/src/main.c"
+        printf 'ignored vcs metadata\n' > "$t/src/.git/config"
+        cat > "$t/.config" <<EOF
+BR2_ARCH="aarch64"
+BR2_EXTERNAL_MYTREE_PATH="$t"
+BR2_EXTERNAL_MYTREE_DESC="Test tree"
+BR2_EXTERNAL_MYTREE_OPTION=y
+BR2_PACKAGE_DEMO_ENABLE=y
+EOF
+    done
+
+    run_ext_hash() {
+        local tree="$1" out="$2"
+        "$HASH_SCRIPT" \
+            --pkg-name demo \
+            --pkg-dir "$tree/package/demo" \
+            --external-root "MYTREE=$tree" \
+            --config "$tree/.config" \
+            --state-dir "$state" \
+            --log-dir "$logs" \
+            --output "$out" \
+            --extra-file "$tree/external.mk" \
+            --local-src "$tree/src" \
+            --dep depa
+    }
+
+    local h_a h_b h_new
+    h_a=$(run_ext_hash "$tree_a" "$tmp/out-a")
+    h_b=$(run_ext_hash "$tree_b" "$tmp/out-b")
+    assert_eq "$h_a" "$h_b" "external tree path must not affect the hash"
+    pass "external tree path is normalized and path-independent"
+
+    if grep -RFq "$tmp" "$logs" "$state"; then
+        fail "absolute external tree path leaked into hash logs"
+    fi
+    pass "external tree paths are canonicalized in hash logs"
+
+    sed -i 's|^BR2_EXTERNAL_MYTREE_PATH=.*|BR2_EXTERNAL_MYTREE_PATH="/elsewhere"|;
+            s|^BR2_EXTERNAL_MYTREE_DESC=.*|BR2_EXTERNAL_MYTREE_DESC="Other"|' \
+        "$tree_a/.config"
+    h_new=$(run_ext_hash "$tree_a" "$tmp/out-path")
+    assert_eq "$h_a" "$h_new" "external tree path/description config must not affect hash"
+
+    sed -i 's/^BR2_EXTERNAL_MYTREE_OPTION=y$/BR2_EXTERNAL_MYTREE_OPTION=n/' \
+        "$tree_a/.config"
+    h_new=$(run_ext_hash "$tree_a" "$tmp/out-extcfg")
+    assert_ne "$h_a" "$h_new" "non-path external configuration must invalidate hash"
+    sed -i 's/^BR2_EXTERNAL_MYTREE_OPTION=n$/BR2_EXTERNAL_MYTREE_OPTION=y/' \
+        "$tree_a/.config"
+    pass "external tree path is excluded while non-path options are hashed"
+
+    printf 'aux data changed\n' > "$tree_a/package/demo/sub/asset.txt"
+    h_new=$(run_ext_hash "$tree_a" "$tmp/out-asset")
+    assert_ne "$h_a" "$h_new" "package-directory asset change must invalidate hash"
+    printf 'aux data\n' > "$tree_a/package/demo/sub/asset.txt"
+
+    chmod 644 "$tree_a/package/demo/aux.sh"
+    h_new=$(run_ext_hash "$tree_a" "$tmp/out-mode")
+    assert_ne "$h_a" "$h_new" "package-directory mode change must invalidate hash"
+    chmod 755 "$tree_a/package/demo/aux.sh"
+
+    mkdir "$tree_a/package/demo/new-empty-dir"
+    h_new=$(run_ext_hash "$tree_a" "$tmp/out-dir")
+    assert_ne "$h_a" "$h_new" "new empty package-directory must invalidate hash"
+    rmdir "$tree_a/package/demo/new-empty-dir"
+    pass "package directory content, modes and directories are hashed recursively"
+
+    printf 'changed make logic\n' >> "$tree_a/external.mk"
+    h_new=$(run_ext_hash "$tree_a" "$tmp/out-extmk")
+    assert_ne "$h_a" "$h_new" "external.mk content change must invalidate hash"
+    printf 'include $(sort $(wildcard $(BR2_EXTERNAL_MYTREE_PATH)/package/*/*.mk))\n' \
+        > "$tree_a/external.mk"
+
+    printf 'source changed\n' > "$tree_a/src/main.c"
+    h_new=$(run_ext_hash "$tree_a" "$tmp/out-localsrc")
+    assert_ne "$h_a" "$h_new" "local source tree change must invalidate hash"
+    printf 'source\n' > "$tree_a/src/main.c"
+
+    printf 'more vcs metadata\n' > "$tree_a/src/.git/other"
+    h_new=$(run_ext_hash "$tree_a" "$tmp/out-vcs")
+    assert_eq "$h_a" "$h_new" "VCS metadata in local source must be ignored"
+    pass "local source trees and external make fragments are hashed correctly"
+}
+
 test_manifest() {
     echo "== manifest helper unit tests"
     local tmp="$WORK/manifest"
@@ -388,6 +497,40 @@ EOF
     cmp -s "$tmp/src/host/share/data.bin" "$new_host/share/data.bin" \
         || fail "binary file was modified by relocation"
     pass "text paths and absolute symlinks relocate from manifest origin to new output"
+
+    # New output paths must not be re-processed by later origin mappings,
+    # even when a new path contains an old path as a prefix.
+    local nested_base="$tmp/new-base-extended"
+    local nested_host="$nested_base/host"
+    local nested_staging="$nested_host/sysroot"
+    local nested_target="$nested_base/target"
+    local nested_binaries="$nested_base/images"
+    local nested_restore="$tmp/restore-nested"
+    mkdir -p "$nested_restore"
+    cat > "$tmp/src/host/share/demo.pc" <<EOF
+prefix=$old_host
+libdir=$old_staging/usr/lib
+target=$old_target/usr
+base=$old_base
+EOF
+    ln -sfn "$old_host/share/real" "$tmp/src/host/share/abs-link"
+    ( cd "$tmp/src/host" && tar czf "$tmp/demo-nested.tar.gz" \
+        ./share/demo.pc ./share/abs-link )
+    "$CAPTURE_SCRIPT" restore --tarball "$tmp/demo-nested.tar.gz" \
+        --dest "$nested_host"
+    "$RELOCATE_SCRIPT" \
+        --manifest "$cache/demo-abc.manifest" \
+        --new-base-dir "$nested_base" --new-host-dir "$nested_host" \
+        --new-staging-dir "$nested_staging" --new-target-dir "$nested_target" \
+        --new-binaries-dir "$nested_binaries" \
+        --patchelf "$tmp/nonexistent-patchelf"
+    assert_eq "$(cat "$nested_host/share/demo.pc")" \
+        "$(printf 'prefix=%s\nlibdir=%s/usr/lib\ntarget=%s/usr\nbase=%s' \
+            "$nested_host" "$nested_staging" "$nested_target" "$nested_base")" \
+        "nested new output paths were not relocated correctly"
+    assert_eq "$(readlink "$nested_host/share/abs-link")" "$nested_host/share/real" \
+        "nested new output path symlink was not relocated correctly"
+    pass "relocation is single-pass when new paths contain old paths as prefixes"
 }
 
 test_capture() {
@@ -843,6 +986,7 @@ main() {
     case "$mode" in
         unit)
             test_compute_hash_real
+            test_external_and_local_hash
             test_manifest
             test_relocate
             test_capture
@@ -852,6 +996,7 @@ main() {
             ;;
         all)
             test_compute_hash_real
+            test_external_and_local_hash
             test_manifest
             test_relocate
             test_capture
