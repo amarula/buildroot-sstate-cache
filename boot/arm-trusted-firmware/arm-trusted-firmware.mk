@@ -254,4 +254,6 @@ endif
 
 endif
 
+ARM_TRUSTED_FIRMWARE_SSTATE_EXTRA_FILES = $(ARM_TRUSTED_FIRMWARE_CUSTOM_DTS_PATH)
+
 $(eval $(generic-package))

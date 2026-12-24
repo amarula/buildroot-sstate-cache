@@ -701,6 +701,16 @@ endif
 
 endif # BR_BUILDING
 
+# Extra files referenced by the kernel configuration whose content affects
+# the build result (hashed into the sstate signature).
+LINUX_SSTATE_EXTRA_FILES = \
+	$(LINUX_CUSTOM_DTS_PATH) \
+	$(if $(LINUX_KERNEL_CUSTOM_LOGO_PATH),$(LINUX_KERNEL_CUSTOM_LOGO_PATH))
+ifneq ($(LINUX_KERNEL_CUSTOM_DTS_DIR),)
+LINUX_SSTATE_EXTRA_FILES += \
+	$(shell find $(LINUX_KERNEL_CUSTOM_DTS_DIR) -type f 2>/dev/null)
+endif
+
 $(eval $(kconfig-package))
 
 # Support for rebuilding the kernel after the cpio archive has
