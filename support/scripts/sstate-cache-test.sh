@@ -4,8 +4,9 @@
 # Usage:
 #   sstate-cache-test.sh unit      Run fast unit tests (hash + manifest + capture)
 #   sstate-cache-test.sh smoke     Build the minimal test config cold/warm/cross-O
+#   sstate-cache-test.sh ppd       Test parallel builds with per-package directories
 #   sstate-cache-test.sh external  Test external trees, local site and overrides
-#   sstate-cache-test.sh all       Run unit, smoke and external tests
+#   sstate-cache-test.sh all       Run unit, smoke, ppd and external tests
 #
 # Environment:
 #   JOBS                 parallelism for build tests (default: 8)
@@ -666,6 +667,19 @@ test_capture() {
     assert_eq "$(cat "$tmp/restore/sub/a.txt")" "file-a" "filelist capture/restore roundtrip"
     pass "filelist capture and restore roundtrip"
 
+    mkdir -p "$tmp/hardlink-dep" "$tmp/hardlink-src" "$tmp/hardlink-restore"
+    printf 'old-content\n' > "$tmp/hardlink-dep/file.txt"
+    ln "$tmp/hardlink-dep/file.txt" "$tmp/hardlink-restore/file.txt"
+    printf 'new-content\n' > "$tmp/hardlink-src/file.txt"
+    ( cd "$tmp/hardlink-src" && tar czf "$tmp/hardlink.tar.gz" ./file.txt )
+    "$CAPTURE_SCRIPT" restore --tarball "$tmp/hardlink.tar.gz" \
+        --dest "$tmp/hardlink-restore"
+    assert_eq "$(cat "$tmp/hardlink-restore/file.txt")" "new-content" \
+        "hardlink-safe restore did not install new content"
+    assert_eq "$(cat "$tmp/hardlink-dep/file.txt")" "old-content" \
+        "restore modified a hardlinked dependency file"
+    pass "restore unlinks hardlinked destination files before extraction"
+
     "$CAPTURE_SCRIPT" filelist --tarball "$tmp/out.tar.gz" \
         --package pkg --output "$tmp/reconstructed.txt"
     assert_eq "$(cat "$tmp/reconstructed.txt")" "pkg,./sub/a.txt" \
@@ -996,7 +1010,7 @@ test_smoke() {
         || fail "sstate-disabled build did not build normally"
     pass "sstate disabled restores original build behavior"
 
-    echo "-- sstate-cache is unavailable with per-package directories"
+    echo "-- sstate-cache can be combined with per-package directories"
     local ppddef="$tmp/defconfig-ppd"
     local ppdout="$tmp/cfg-ppd"
     { cat "$DEFCONFIG"; printf '\nBR2_PER_PACKAGE_DIRECTORIES=y\n'; } > "$ppddef"
@@ -1004,10 +1018,9 @@ test_smoke() {
         > "$tmp/ppd-defconfig.log" 2>&1
     grep -q '^BR2_PER_PACKAGE_DIRECTORIES=y$' "$ppdout/.config" \
         || fail "PPD test config did not enable per-package directories"
-    if grep -q '^BR2_SSTATE_CACHE=y$' "$ppdout/.config"; then
-        fail "sstate-cache remained enabled with per-package directories"
-    fi
-    pass "per-package directories disable sstate-cache through Kconfig"
+    grep -q '^BR2_SSTATE_CACHE=y$' "$ppdout/.config" \
+        || fail "sstate-cache was disabled with per-package directories"
+    pass "per-package directories can be combined with sstate-cache through Kconfig"
 
     echo "-- concurrent builds sharing a cache"
     local concache="$tmp/cache-concurrent"
@@ -1102,6 +1115,149 @@ test_smoke() {
         verify_cache_manifests "$bumpcache" >/dev/null
         pass "version bump rebuilt libzlib, virtual zlib and libarchive; unrelated packages stayed cached"
     fi
+}
+
+# ---------------------------------------------------------------------------
+# Parallel PPD smoke tests
+# ---------------------------------------------------------------------------
+
+test_ppd() {
+    echo "== parallel PPD smoke tests"
+    [ -f "$DEFCONFIG" ] || fail "missing $DEFCONFIG"
+    if [ ! -x /opt/gcc-arm-9.2-2019.12-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-gcc ]; then
+        echo "SKIP: preinstalled ARM GNU aarch64 toolchain not available"
+        return 0
+    fi
+
+    local tmp="$WORK/ppd"
+    local def="$tmp/defconfig-ppd"
+    local cache="$tmp/cache"
+    local out="$tmp/out-a"
+    local out2="$tmp/out-b"
+    local tree="$tmp/ext"
+    mkdir -p "$tmp" "$tree/package/ext-img1/src" "$tree/package/ext-img2/src"
+    cat > "$tree/external.desc" <<'EOF'
+name: PPD_IMG
+desc: PPD images test
+EOF
+    cat > "$tree/external.mk" <<'EOF'
+include $(sort $(wildcard $(BR2_EXTERNAL_PPD_IMG_PATH)/package/*/*.mk))
+EOF
+    cat > "$tree/Config.in" <<'EOF'
+source "$BR2_EXTERNAL_PPD_IMG_PATH/package/ext-img1/Config.in"
+source "$BR2_EXTERNAL_PPD_IMG_PATH/package/ext-img2/Config.in"
+EOF
+    local n
+    for n in 1 2; do
+        cat > "$tree/package/ext-img$n/Config.in" <<EOF
+config BR2_PACKAGE_EXT_IMG$n
+	bool "ext-img$n"
+EOF
+        printf 'img %s v1\n' "$n" > "$tree/package/ext-img$n/src/img.txt"
+        cat > "$tree/package/ext-img$n/ext-img$n.mk" <<EOF
+EXT_IMG${n}_VERSION = 1.0
+EXT_IMG${n}_SITE = \$(BR2_EXTERNAL_PPD_IMG_PATH)/package/ext-img$n/src
+EXT_IMG${n}_SITE_METHOD = local
+EXT_IMG${n}_INSTALL_TARGET = NO
+EXT_IMG${n}_INSTALL_STAGING = NO
+EXT_IMG${n}_INSTALL_IMAGES = YES
+
+define EXT_IMG${n}_CONFIGURE_CMDS
+	:
+endef
+
+define EXT_IMG${n}_BUILD_CMDS
+	cp \$(<D)/img.txt \$(<D)/img-built.txt
+endef
+
+define EXT_IMG${n}_INSTALL_IMAGES_CMDS
+	\$(INSTALL) -D -m 0644 \$(<D)/img-built.txt \$(BINARIES_DIR)/ext-img$n.txt
+endef
+
+\$(eval \$(generic-package))
+EOF
+    done
+    { cat "$DEFCONFIG"; printf '\nBR2_PER_PACKAGE_DIRECTORIES=y\nBR2_PACKAGE_EXT_IMG1=y\nBR2_PACKAGE_EXT_IMG2=y\n'; } > "$def"
+
+    echo "-- parallel cold build"
+    build_config "$out" "$tmp/cold.log" "$cache" "$def" "$tree"
+    grep -q '^BR2_PER_PACKAGE_DIRECTORIES=y$' "$out/.config" \
+        || fail "PPD was not enabled in the cold build config"
+    grep -q '^BR2_SSTATE_CACHE=y$' "$out/.config" \
+        || fail "sstate-cache was not enabled in the PPD build config"
+    verify_cache_manifests "$cache" >/dev/null
+    snapshot_hashes "$out" "$tmp/hashes-cold.txt"
+    snapshot_filelists "$out" "$tmp/filelists-cold.txt"
+    [ -s "$tmp/hashes-cold.txt" ] || fail "no package hashes recorded in PPD build"
+    [ -f "$out/build/packages-file-list.txt" ] \
+        || fail "packages-file-list.txt missing after PPD cold build"
+    grep -q '^busybox,' "$out/build/packages-file-list.txt" \
+        || fail "busybox missing from packages-file-list.txt after PPD cold build"
+    [ -d "$out/per-package/busybox/target" ] \
+        || fail "busybox per-package target directory was not created"
+    assert_eq "$(cat "$out/images/ext-img1.txt")" "img 1 v1" \
+        "ext-img1 image output is wrong after PPD cold build"
+    assert_eq "$(cat "$out/images/ext-img2.txt")" "img 2 v1" \
+        "ext-img2 image output is wrong after PPD cold build"
+    for n in 1 2; do
+        local art
+        art=$(ls "$cache"/ext-img"$n"-*-images.tar.gz 2>/dev/null | head -n1)
+        [ -n "$art" ] || fail "ext-img$n images artifact was not published"
+        assert_eq "$(tar tzf "$art" | LC_ALL=C sort | tr '\n' ' ')" "./ext-img$n.txt " \
+            "ext-img$n images artifact contains unexpected files"
+    done
+    pass "parallel PPD cold build produced valid cache manifests and PPD contents"
+
+    echo "-- parallel warm rebuild after make clean"
+    make -s -C "$TOPDIR" O="$out" clean > "$tmp/clean.log" 2>&1
+    if ! BR2_SSTATE_CACHE_DIR="$cache" make -C "$TOPDIR" O="$out" \
+        BR2_EXTERNAL="$tree" -j"$JOBS" > "$tmp/warm.log" 2>&1; then
+        tail -60 "$tmp/warm.log" >&2
+        fail "parallel PPD warm build failed"
+    fi
+    snapshot_hashes "$out" "$tmp/hashes-warm.txt"
+    diff -u "$tmp/hashes-cold.txt" "$tmp/hashes-warm.txt" \
+        || fail "package hashes changed between PPD cold and warm builds"
+    snapshot_filelists "$out" "$tmp/filelists-warm.txt"
+    diff -u "$tmp/filelists-cold.txt" "$tmp/filelists-warm.txt" \
+        || fail "package file lists changed on PPD cache hit"
+    assert_hits_were_restore_only "$tmp/warm.log"
+    local hits
+    hits=$(grep -c "sstate cache hit - restoring artifacts" "$tmp/warm.log" || true)
+    [ "$hits" -gt 0 ] || fail "parallel PPD warm rebuild did not use the cache"
+    [ -f "$out/target/bin/busybox" ] || fail "target busybox missing after PPD warm build"
+    [ -x "$out/host/bin/patchelf" ] || fail "host patchelf missing after PPD warm build"
+    "$out/host/bin/patchelf" --version >/dev/null 2>&1 \
+        || fail "restored host patchelf does not execute after PPD warm build"
+    assert_eq "$(cat "$out/images/ext-img1.txt")" "img 1 v1" \
+        "ext-img1 image output was not restored after PPD warm build"
+    assert_eq "$(cat "$out/images/ext-img2.txt")" "img 2 v1" \
+        "ext-img2 image output was not restored after PPD warm build"
+    verify_cache_manifests "$cache" >/dev/null
+    pass "parallel PPD warm rebuild restored cache and finalized output ($hits hits)"
+
+    echo "-- parallel PPD cross-output relocation"
+    mv "$out" "$out-retired"
+    build_config "$out2" "$tmp/cross.log" "$cache" "$def" "$tree"
+    snapshot_hashes "$out2" "$tmp/hashes-cross.txt"
+    diff -u "$tmp/hashes-cold.txt" "$tmp/hashes-cross.txt" \
+        || fail "package hashes differ across PPD output directories"
+    snapshot_filelists "$out2" "$tmp/filelists-cross.txt"
+    diff -u "$tmp/filelists-cold.txt" "$tmp/filelists-cross.txt" \
+        || fail "package file lists differ across PPD output directories"
+    assert_hits_were_restore_only "$tmp/cross.log"
+    if grep -aq "WARNING: sstate relocation failed" "$tmp/cross.log"; then
+        fail "sstate relocation reported an error in PPD cross-output build"
+    fi
+    hits=$(grep -c "sstate cache hit - restoring artifacts" "$tmp/cross.log" || true)
+    [ "$hits" -gt 0 ] || fail "PPD cross-output build did not use the cache"
+    assert_relocated "$out" "$out2"
+    assert_eq "$(cat "$out2/images/ext-img1.txt")" "img 1 v1" \
+        "ext-img1 image output was not restored after PPD cross-output build"
+    assert_eq "$(cat "$out2/images/ext-img2.txt")" "img 2 v1" \
+        "ext-img2 image output was not restored after PPD cross-output build"
+    mv "$out-retired" "$out"
+    pass "parallel PPD cross-output build relocated and restored from cache ($hits hits)"
 }
 
 # ---------------------------------------------------------------------------
@@ -1324,6 +1480,9 @@ main() {
         smoke)
             test_smoke
             ;;
+        ppd)
+            test_ppd
+            ;;
         external)
             test_external
             ;;
@@ -1336,13 +1495,14 @@ main() {
             test_relocate
             test_capture
             test_smoke
+            test_ppd
             test_external
             ;;
         -h|--help)
             sed -n '2,22p' "$0"
             ;;
         *)
-            echo "Usage: $0 {unit|smoke|external|all}" >&2
+            echo "Usage: $0 {unit|smoke|ppd|external|all}" >&2
             exit 1
             ;;
     esac

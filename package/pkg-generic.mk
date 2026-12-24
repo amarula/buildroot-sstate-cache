@@ -361,16 +361,26 @@ define sstate-create-artifacts
 		combined="$(@D)/.sstate-filelist-$$location.$$$$"; \
 		if [ -f "$$file_list" ]; then cat "$$file_list" > "$$combined"; fi; \
 		if [ -f "$$dir_list" ]; then cat "$$dir_list" >> "$$combined"; fi; \
-		$(TOPDIR)/support/scripts/sstate-artifacts.sh capture \
-			--file-list "$$combined" \
-			--output "$(SSTATE_DIR)/$${PNAME}-$${HASH}-$${location}.tar.gz" \
-			--dest "$$dest"; \
+		if [ "$$location" = "images" ]; then \
+			( exec 7>"$(BUILD_DIR)/.sstate-images.lock"; \
+			  flock -x 7; \
+			  $(TOPDIR)/support/scripts/sstate-artifacts.sh capture \
+				--file-list "$$combined" \
+				--output "$(SSTATE_DIR)/$${PNAME}-$${HASH}-$${location}.tar.gz" \
+				--dest "$$dest" ) \
+			|| { rm -f "$$combined"; exit 1; }; \
+		else \
+			$(TOPDIR)/support/scripts/sstate-artifacts.sh capture \
+				--file-list "$$combined" \
+				--output "$(SSTATE_DIR)/$${PNAME}-$${HASH}-$${location}.tar.gz" \
+				--dest "$$dest"; \
+		fi; \
 		rm -f "$$combined"; \
 	done
 endef
 
 ################################################################################
-# Package phase recipe bodies
+# Package phase recipe bodies and PPD helpers
 ################################################################################
 
 define pkg-extract-body
@@ -406,12 +416,11 @@ endef
 define pkg-configure-body
 	@$(call MESSAGE,"Configuring")
 	$(Q)mkdir -p $(HOST_DIR) $(TARGET_DIR) $(STAGING_DIR) $(BINARIES_DIR)
-	$(call prepare-per-package-directory,$($(PKG)_FINAL_DEPENDENCIES))
-	$(foreach hook,$($(PKG)_POST_PREPARE_HOOKS),$(call $(hook))$(sep))
-	@$(call pkg_size_before,$(TARGET_DIR))
-	@$(call pkg_size_before,$(STAGING_DIR),-staging)
-	@$(call pkg_size_before,$(BINARIES_DIR),-images)
-	@$(call pkg_size_before,$(HOST_DIR),-host)
+	$(sstate-configure-prepare)
+	@$(call pkg_size_before,$(TARGET_DIR)) || exit 1
+	@$(call pkg_size_before,$(STAGING_DIR),-staging) || exit 1
+	@$(sstate-pkg-size-before-images)
+	@$(call pkg_size_before,$(HOST_DIR),-host) || exit 1
 	$(foreach hook,$($(PKG)_PRE_CONFIGURE_HOOKS),$(call $(hook))$(sep))
 	$($(PKG)_CONFIGURE_CMDS)
 	$(foreach hook,$($(PKG)_POST_CONFIGURE_HOOKS),$(call $(hook))$(sep))
@@ -509,6 +518,68 @@ define pkg-install-images-body
 	$(foreach hook,$($(PKG)_POST_INSTALL_IMAGES_HOOKS),$(call $(hook))$(sep))
 endef
 
+ifeq ($(BR2_PER_PACKAGE_DIRECTORIES),y)
+define sstate-ppd-prepare
+	$(Q)mkdir -p "$(HOST_DIR)" "$(TARGET_DIR)" "$(STAGING_DIR)" "$(BINARIES_DIR)"
+	$(call prepare-per-package-directory,$($(PKG)_FINAL_DOWNLOAD_DEPENDENCIES))
+	$(call prepare-per-package-directory,$($(PKG)_FINAL_EXTRACT_DEPENDENCIES))
+	$(call prepare-per-package-directory,$($(PKG)_FINAL_PATCH_DEPENDENCIES))
+	$(call prepare-per-package-directory,$($(PKG)_FINAL_DEPENDENCIES))
+	$(foreach hook,$($(PKG)_POST_PREPARE_HOOKS),$(call $(hook))$(sep))
+endef
+else
+define sstate-ppd-prepare
+endef
+endif
+
+ifeq ($(BR2_SSTATE_CACHE),y)
+define sstate-configure-prepare
+endef
+else
+define sstate-configure-prepare
+	$(call prepare-per-package-directory,$($(PKG)_FINAL_DEPENDENCIES))
+	$(foreach hook,$($(PKG)_POST_PREPARE_HOOKS),$(call $(hook))$(sep))
+endef
+endif
+
+ifeq ($(BR2_PER_PACKAGE_DIRECTORIES):$(BR2_SSTATE_CACHE),y:y)
+# Under PPD, BINARIES_DIR is still shared between packages. Snapshot it
+# around the images install phase while holding a shared images lock and
+# skip the generic global images scans in configure/finalize.
+define sstate-pkg-size-before-images
+	rm -f "$(@D)"/.files-list-images.* "$(@D)"/.files-dirs-images.*
+endef
+define sstate-pkg-size-after-images
+	for f in .files-list-images.txt .files-dirs-images.txt .files-list-images.deleted; do \
+		[ -f "$(@D)/$$f" ] || : > "$(@D)/$$f"; \
+	done
+endef
+# Route images installation through a recursive make target holding the
+# shared images lock so pkg_size_before/after snapshots are exclusive under
+# PPD (package-private dirs are separate, BINARIES_DIR is shared).
+define pkg-install-images-run
+	$(Q)mkdir -p "$(BINARIES_DIR)"
+	+$(Q)flock "$(BUILD_DIR)/.sstate-images.lock" \
+		$(MAKE) -C $(TOPDIR) --no-print-directory $(EXTRAMAKEARGS) \
+		SSTATE_DIR="$(SSTATE_DIR)" $(@D)/.stamp_images_installed_locked
+endef
+else
+define sstate-pkg-size-before-images
+	$(call pkg_size_before,$(BINARIES_DIR),-images) || exit 1
+endef
+define sstate-pkg-size-after-images
+	$(call pkg_size_after,$(BINARIES_DIR),-images) || exit 1
+endef
+define pkg-install-images-run
+	$(pkg-install-images-body)
+endef
+endif
+
+$(BUILD_DIR)/%/.stamp_images_installed_locked: $(BUILD_DIR)/%/.stamp_built
+	@$(call pkg_size_before,$(BINARIES_DIR),-images) || exit 1
+	$(pkg-install-images-body)
+	@$(call pkg_size_after,$(BINARIES_DIR),-images) || exit 1
+
 ################################################################################
 # Implicit targets -- produce a stamp file for each step of a package build
 ################################################################################
@@ -542,6 +613,7 @@ $(BUILD_DIR)/%/.stamp_downloaded:
 # complete entry exists. This step is ordered after all dependency check
 # steps so dependency signatures are deterministic.
 $(BUILD_DIR)/%/.stamp_sstate_checked:
+	$(sstate-ppd-prepare)
 	$(Q)if [ "$(BR2_SSTATE_CACHE)" = "y" ]; then \
 		rm -f "$(@D)/.sstate-hit" "$(@D)/.sstate-excluded"; \
 		mkdir -p "$(SSTATE_STATE_DIR)" "$(SSTATE_DIR)"; \
@@ -571,6 +643,10 @@ $(BUILD_DIR)/%/.stamp_sstate_checked:
 					else \
 						rm -f "$(SSTATE_DIR)/$($(PKG)_NAME)-$${SSTATE_HASH}.manifest"; \
 						echo "WARNING: sstate restore or relocation failed for $($(PKG)_NAME) - rebuilding" >&2; \
+						if [ "$(BR2_PER_PACKAGE_DIRECTORIES)" = "y" ]; then \
+							rm -rf "$(PER_PACKAGE_DIR)/$($(PKG)_NAME)"; \
+							touch "$(@D)/.sstate-reprepare-ppd"; \
+						fi; \
 					fi; \
 				fi; \
 				flock -u 9 || true; \
@@ -617,6 +693,9 @@ $(foreach dir,$(call qstrip,$(BR2_GLOBAL_PATCH_DIR)),\
 # Configure
 $(BUILD_DIR)/%/.stamp_configured:
 	@$(call step_start,configure)
+	$(if $(wildcard $(@D)/.sstate-reprepare-ppd),@rm -f "$(@D)/.sstate-reprepare-ppd")
+	$(if $(wildcard $(@D)/.sstate-reprepare-ppd),$(sstate-ppd-prepare))
+	$(sstate-configure-prepare)
 	$(if $(call sstate-phase-hit,$(@D)),\
 		@echo ">>> $($(PKG)_NAME)  Skipping configure (sstate cache hit)",\
 		$(pkg-configure-body))
@@ -656,7 +735,7 @@ $(BUILD_DIR)/%/.stamp_images_installed:
 	@$(call step_start,install-image)
 	$(if $(call sstate-phase-hit,$(@D)),\
 		@echo ">>> $($(PKG)_NAME)  Skipping install to images (sstate cache hit)",\
-		$(pkg-install-images-body))
+		$(pkg-install-images-run))
 	@$(call step_end,install-image)
 	$(Q)touch $@
 
@@ -681,7 +760,7 @@ $(BUILD_DIR)/%/.stamp_installed:
 	else \
 		$(call pkg_size_after,$(TARGET_DIR)) || exit 1; \
 		$(call pkg_size_after,$(STAGING_DIR),-staging) || exit 1; \
-		$(call pkg_size_after,$(BINARIES_DIR),-images) || exit 1; \
+		$(sstate-pkg-size-after-images); \
 		$(call pkg_size_after,$(HOST_DIR),-host) || exit 1; \
 		$(call check_bin_arch) || exit 1; \
 		if [ "$(BR2_SSTATE_CACHE)" = "y" ] && [ ! -f "$(@D)/.sstate-excluded" ]; then \
@@ -1301,8 +1380,15 @@ ifeq ($$(BR2_SSTATE_CACHE),y)
 # through source/extract targets respectively.
 $(1)-sstate-checked:		$$($(2)_TARGET_SSTATE_CHECKED)
 $$($(2)_TARGET_SSTATE_CHECKED): | $$(patsubst %,%-sstate-checked,$$($(2)_FINAL_RECURSIVE_DEPENDENCIES))
+ifeq ($$(BR2_PER_PACKAGE_DIRECTORIES),y)
+# PPD restore needs dependency PPDs installed and the source already
+# extracted/patched before preparing and populating this package's PPD.
+$$($(2)_TARGET_SSTATE_CHECKED): | $$($(2)_FINAL_DEPENDENCIES)
+$$($(2)_TARGET_SSTATE_CHECKED): | $$($(2)_TARGET_PATCH)
+else
 $$($(2)_TARGET_SSTATE_CHECKED): | $$($(2)_TARGET_SOURCE)
 $$($(2)_TARGET_EXTRACT):	| $$($(2)_TARGET_SSTATE_CHECKED)
+endif
 $$($(2)_TARGET_CONFIGURE):	| $$($(2)_TARGET_SSTATE_CHECKED)
 endif
 
@@ -1340,6 +1426,9 @@ ifeq ($$(BR2_SSTATE_CACHE),y)
 $(1)-sstate-checked:		$$($(2)_TARGET_SSTATE_CHECKED)
 $$($(2)_TARGET_SSTATE_CHECKED): | $$(patsubst %,%-sstate-checked,$$($(2)_FINAL_RECURSIVE_DEPENDENCIES))
 $$($(2)_TARGET_SSTATE_CHECKED): | $$($(2)_TARGET_RSYNC)
+ifeq ($$(BR2_PER_PACKAGE_DIRECTORIES),y)
+$$($(2)_TARGET_SSTATE_CHECKED): | $$($(2)_FINAL_DEPENDENCIES)
+endif
 $$($(2)_TARGET_CONFIGURE): | $$($(2)_TARGET_SSTATE_CHECKED)
 endif
 
@@ -1420,6 +1509,9 @@ ifeq ($$(BR2_SSTATE_CACHE),y)
 			mkdir -p $$($(2)_DIR)
 			rm -f $$($(2)_TARGET_SSTATE_CHECKED) $$($(2)_DIR)/.sstate-hash
 			touch $$($(2)_DIR)/.sstate-force-miss
+ifeq ($$(BR2_PER_PACKAGE_DIRECTORIES),y)
+			rm -rf $$(PER_PACKAGE_DIR)/$(1)
+endif
 endif
 
 $(1)-reinstall:		$(1)-clean-for-reinstall .WAIT $(1)
@@ -1440,6 +1532,7 @@ $$($(2)_TARGET_INSTALL):		PKG=$(2)
 $$($(2)_TARGET_INSTALL_TARGET):		PKG=$(2)
 $$($(2)_TARGET_INSTALL_STAGING):	PKG=$(2)
 $$($(2)_TARGET_INSTALL_IMAGES):		PKG=$(2)
+$$($(2)_TARGET_INSTALL_IMAGES)_locked:	PKG=$(2)
 $$($(2)_TARGET_INSTALL_HOST):		PKG=$(2)
 $$($(2)_TARGET_BUILD):			PKG=$(2)
 $$($(2)_TARGET_CONFIGURE):		PKG=$(2)

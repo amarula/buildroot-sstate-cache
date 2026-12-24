@@ -472,7 +472,6 @@ endif
 
 config BR2_SSTATE_CACHE
 	bool "Enable shared state cache (sstate)"
-	depends on !BR2_PER_PACKAGE_DIRECTORIES
 	help
 	  This option enables a Yocto-style shared state cache (sstate).
 	  When enabled, Buildroot will compute a state signature for each
@@ -487,7 +486,8 @@ config BR2_SSTATE_CACHE
 
 	  This feature relies on Buildroot's existing per-package file-list
 	  tracking (pkg_size_before/pkg_size_after) to determine which files
-	  belong to each package.
+	  belong to each package. It can be combined with per-package
+	  directories to support top-level parallel builds (make -j).
 
 	  Changing a package recipe, patches, relevant configuration,
 	  source or dependency state invalidates the cache for the affected
