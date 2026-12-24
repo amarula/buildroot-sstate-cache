@@ -2,17 +2,18 @@
 # Test harness for the sstate-cache implementation.
 #
 # Usage:
-#   sstate-cache-test.sh unit    Run fast unit tests (hash + manifest + capture)
-#   sstate-cache-test.sh smoke   Build the minimal test config cold/warm/cross-O
-#   sstate-cache-test.sh all     Run unit tests and smoke tests
+#   sstate-cache-test.sh unit      Run fast unit tests (hash + manifest + capture)
+#   sstate-cache-test.sh smoke     Build the minimal test config cold/warm/cross-O
+#   sstate-cache-test.sh external  Test external trees, local site and overrides
+#   sstate-cache-test.sh all       Run unit, smoke and external tests
 #
 # Environment:
 #   JOBS                 parallelism for build tests (default: 8)
 #   SSTATE_TEST_KEEP=1   keep temporary directories and print their path
 #
-# The smoke test uses configs/sstate-cache-test_defconfig, which relies on a
-# pre-installed ARM GNU aarch64 external toolchain. It builds in temporary
-# output directories and uses a temporary cache, so it never touches the
+# The build tests use configs/sstate-cache-test_defconfig, which relies on a
+# pre-installed ARM GNU aarch64 external toolchain. They build in temporary
+# output directories and use temporary caches, so they never touch the
 # normal output directory or user cache.
 
 set -euo pipefail
@@ -638,20 +639,25 @@ verify_cache_manifests() {
 
 build_config() {
     local out="$1" log="$2" cache="${3:-$CACHE}" defconfig="${4:-$DEFCONFIG}"
-    make -s -C "$TOPDIR" O="$out" BR2_DEFCONFIG="$defconfig" defconfig \
-        > "$out.defconfig.log" 2>&1
+    local external="${5:-}"
+    local -a ext_args=()
+    [ -z "$external" ] || ext_args+=("BR2_EXTERNAL=$external")
+    make -s -C "$TOPDIR" O="$out" BR2_DEFCONFIG="$defconfig" \
+        "${ext_args[@]}" defconfig > "$out.defconfig.log" 2>&1
     if ! BR2_SSTATE_CACHE_DIR="$cache" make -C "$TOPDIR" O="$out" -j"$JOBS" \
-        > "$log" 2>&1; then
+        "${ext_args[@]}" > "$log" 2>&1; then
         tail -60 "$log" >&2
         fail "build failed for $out"
     fi
 }
 
 clean_and_build() {
-    local out="$1" log="$2" cache="${3:-$CACHE}"
-    make -s -C "$TOPDIR" O="$out" clean > "$log.clean" 2>&1
+    local out="$1" log="$2" cache="${3:-$CACHE}" external="${4:-}"
+    local -a ext_args=()
+    [ -z "$external" ] || ext_args+=("BR2_EXTERNAL=$external")
+    make -s -C "$TOPDIR" O="$out" "${ext_args[@]}" clean > "$log.clean" 2>&1
     if ! BR2_SSTATE_CACHE_DIR="$cache" make -C "$TOPDIR" O="$out" -j"$JOBS" \
-        > "$log" 2>&1; then
+        "${ext_args[@]}" > "$log" 2>&1; then
         tail -60 "$log" >&2
         fail "clean_and_build failed for $out"
     fi
@@ -979,6 +985,208 @@ test_smoke() {
 }
 
 # ---------------------------------------------------------------------------
+# External tree / local-site / override smoke tests
+# ---------------------------------------------------------------------------
+
+test_external() {
+    echo "== external tree, local-site and override tests"
+    if [ ! -x /opt/gcc-arm-9.2-2019.12-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-gcc ]; then
+        echo "SKIP: preinstalled ARM GNU aarch64 toolchain not available"
+        return 0
+    fi
+
+    local tmp="$WORK/external"
+    local tree="$tmp/tree"
+    local moved="$tmp/tree-moved"
+    local def="$tmp/defconfig-ext"
+    mkdir -p "$tmp" "$tree/package/ext-local/src/sub" \
+        "$tree/package/ext-app/src" "$tree/board"
+
+    cat > "$tree/external.desc" <<'EOF'
+name: SSTATE_TEST
+desc: sstate-cache external tree test
+EOF
+    cat > "$tree/Config.in" <<'EOF'
+menu "SSTATE test packages"
+source "$BR2_EXTERNAL_SSTATE_TEST_PATH/package/ext-local/Config.in"
+source "$BR2_EXTERNAL_SSTATE_TEST_PATH/package/ext-app/Config.in"
+endmenu
+EOF
+    cat > "$tree/external.mk" <<'EOF'
+include $(sort $(wildcard $(BR2_EXTERNAL_SSTATE_TEST_PATH)/package/*/*.mk))
+EOF
+    cat > "$tree/package/ext-local/Config.in" <<'EOF'
+config BR2_PACKAGE_EXT_LOCAL
+	bool "ext-local"
+	help
+	  External local-site package for sstate-cache testing.
+
+config BR2_PACKAGE_EXT_LOCAL_OPTION
+	bool "ext-local option"
+	default y
+	help
+	  Package-specific external configuration option.
+EOF
+    cat > "$tree/package/ext-local/ext-local.mk" <<'EOF'
+EXT_LOCAL_VERSION = 1.0
+EXT_LOCAL_SITE = $(BR2_EXTERNAL_SSTATE_TEST_PATH)/package/ext-local/src
+EXT_LOCAL_SITE_METHOD = local
+EXT_LOCAL_LICENSE = MIT
+EXT_LOCAL_INSTALL_TARGET = YES
+EXT_LOCAL_EXTRA_SOURCES = $(BR2_EXTERNAL_SSTATE_TEST_PATH)/board/extra.txt
+
+define EXT_LOCAL_CONFIGURE_CMDS
+	:
+endef
+
+define EXT_LOCAL_BUILD_CMDS
+	cat $(@D)/payload.txt $(@D)/sub/data.txt > $(@D)/built.txt
+endef
+
+define EXT_LOCAL_INSTALL_TARGET_CMDS
+	$(INSTALL) -D -m 0644 $(@D)/built.txt $(TARGET_DIR)/usr/share/ext-local/built.txt
+	$(INSTALL) -D -m 0644 $(EXT_LOCAL_PKGDIR)/aux.txt $(TARGET_DIR)/usr/share/ext-local/aux.txt
+	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_SSTATE_TEST_PATH)/board/extra.txt $(TARGET_DIR)/usr/share/ext-local/extra.txt
+endef
+
+$(eval $(generic-package))
+EOF
+    cat > "$tree/package/ext-app/Config.in" <<'EOF'
+config BR2_PACKAGE_EXT_APP
+	bool "ext-app"
+	depends on BR2_PACKAGE_EXT_LOCAL
+	help
+	  External package depending on ext-local.
+EOF
+    cat > "$tree/package/ext-app/ext-app.mk" <<'EOF'
+EXT_APP_VERSION = 1.0
+EXT_APP_SITE = $(BR2_EXTERNAL_SSTATE_TEST_PATH)/package/ext-app/src
+EXT_APP_SITE_METHOD = local
+EXT_APP_DEPENDENCIES = ext-local
+EXT_APP_INSTALL_TARGET = YES
+
+define EXT_APP_CONFIGURE_CMDS
+	:
+endef
+
+define EXT_APP_BUILD_CMDS
+	cp $(@D)/app.txt $(@D)/app-built.txt
+endef
+
+define EXT_APP_INSTALL_TARGET_CMDS
+	$(INSTALL) -D -m 0644 $(@D)/app-built.txt $(TARGET_DIR)/usr/share/ext-app/app.txt
+endef
+
+$(eval $(generic-package))
+EOF
+    printf 'payload v1\n' > "$tree/package/ext-local/src/payload.txt"
+    printf 'sub data v1\n' > "$tree/package/ext-local/src/sub/data.txt"
+    printf 'aux file\n' > "$tree/package/ext-local/aux.txt"
+    printf 'board extra v1\n' > "$tree/board/extra.txt"
+    printf 'app v1\n' > "$tree/package/ext-app/src/app.txt"
+    {
+        cat "$DEFCONFIG"
+        printf '\nBR2_PACKAGE_EXT_LOCAL=y\nBR2_PACKAGE_EXT_APP=y\n'
+    } > "$def"
+
+    echo "-- external tree cold build"
+    local extout="$tmp/out-ext-a"
+    local extout2="$tmp/out-ext-b"
+    local extcache="$tmp/cache-ext"
+    build_config "$extout" "$tmp/ext-cold.log" "$extcache" "$def" "$tree"
+    if grep -RFq "$tmp" "$extcache/hashes"/*.log; then
+        fail "absolute external tree path leaked into hash logs"
+    fi
+    verify_cache_manifests "$extcache" >/dev/null
+    assert_eq "$(cat "$extout/target/usr/share/ext-local/built.txt")" \
+        "$(printf 'payload v1\nsub data v1')" \
+        "external local-site package build output is wrong"
+    assert_eq "$(cat "$extout/target/usr/share/ext-app/app.txt")" "app v1" \
+        "external dependent package build output is wrong"
+    pass "external tree packages built and cached with path-independent signatures"
+
+    echo "-- external tree moved to a second output directory"
+    snapshot_hashes "$extout" "$tmp/ext-hashes-before.txt"
+    mv "$extout" "$extout-retired"
+    mv "$tree" "$moved"
+    build_config "$extout2" "$tmp/ext-cross.log" "$extcache" "$def" "$moved"
+    snapshot_hashes "$extout2" "$tmp/ext-hashes-after.txt"
+    diff -u "$tmp/ext-hashes-before.txt" "$tmp/ext-hashes-after.txt" \
+        || fail "external tree hashes changed after moving tree/output"
+    assert_hits_were_restore_only "$tmp/ext-cross.log"
+    if grep -aq "WARNING: sstate relocation failed" "$tmp/ext-cross.log"; then
+        fail "external cross-output build reported a relocation failure"
+    fi
+    assert_relocated "$extout" "$extout2"
+    pass "moved external tree and cross-output build restored from cache"
+
+    echo "-- external extra source change cascades to dependents"
+    printf 'board extra v2\n' > "$moved/board/extra.txt"
+    clean_and_build "$extout2" "$tmp/ext-extra.log" "$extcache" "$moved"
+    snapshot_hashes "$extout2" "$tmp/ext-hashes-extra.txt"
+    local changed
+    changed=$(join "$tmp/ext-hashes-after.txt" "$tmp/ext-hashes-extra.txt" | \
+        awk '$2 != $3 { print $1 }' | LC_ALL=C sort | tr '\n' ' ' | \
+        sed 's/ $//')
+    assert_eq "$changed" "ext-app ext-local" \
+        "external extra-source change invalidated the wrong package set"
+    grep -aq ">>> ext-local .* Building" "$tmp/ext-extra.log" \
+        || fail "ext-local was not rebuilt after extra-source change"
+    grep -aq ">>> busybox .* sstate cache hit" "$tmp/ext-extra.log" \
+        || fail "unrelated busybox did not hit cache after external change"
+    assert_eq "$(cat "$extout2/target/usr/share/ext-local/extra.txt")" \
+        "board extra v2" "external extra source was not rebuilt"
+    verify_cache_manifests "$extcache" >/dev/null
+    pass "external extra-source change invalidated package and dependent only"
+
+    echo "-- OVERRIDE_SRCDIR package and dependents bypass cache"
+    local ovout="$tmp/out-ov"
+    local ovcache="$tmp/cache-ov"
+    local ovsrc="$tmp/override-src"
+    mkdir -p "$ovout" "$ovsrc/sub"
+    printf 'override payload\n' > "$ovsrc/payload.txt"
+    printf 'override sub\n' > "$ovsrc/sub/data.txt"
+    make -s -C "$TOPDIR" O="$ovout" BR2_DEFCONFIG="$def" \
+        BR2_EXTERNAL="$moved" defconfig > "$tmp/ov-def.log" 2>&1
+    printf 'EXT_LOCAL_OVERRIDE_SRCDIR = %s\n' "$ovsrc" > "$ovout/local.mk"
+    if ! BR2_SSTATE_CACHE_DIR="$ovcache" make -C "$TOPDIR" O="$ovout" \
+        BR2_EXTERNAL="$moved" -j"$JOBS" > "$tmp/ov-cold.log" 2>&1; then
+        tail -60 "$tmp/ov-cold.log" >&2
+        fail "override cold build failed"
+    fi
+    if compgen -G "$ovcache/ext-local-*.manifest" >/dev/null || \
+       compgen -G "$ovcache/ext-app-*.manifest" >/dev/null; then
+        fail "overridden package or dependent published a cache manifest"
+    fi
+    compgen -G "$ovout/build/ext-local*/.sstate-excluded" >/dev/null \
+        || fail "overridden package lacks exclusion marker"
+    compgen -G "$ovout/build/ext-app*/.sstate-excluded" >/dev/null \
+        || fail "dependent of overridden package lacks exclusion marker"
+    assert_eq "$(cat "$ovout/target/usr/share/ext-local/built.txt")" \
+        "$(printf 'override payload\noverride sub')" \
+        "overridden package did not use override source"
+    verify_cache_manifests "$ovcache" >/dev/null
+
+    clean_and_build "$ovout" "$tmp/ov-warm.log" "$ovcache" "$moved"
+    grep -aq ">>> busybox .* sstate cache hit" "$tmp/ov-warm.log" \
+        || fail "unrelated package did not hit cache with override active"
+    grep -aq ">>> ext-local .* Building" "$tmp/ov-warm.log" \
+        || fail "overridden package was not rebuilt"
+    grep -aq ">>> ext-app .* Building" "$tmp/ov-warm.log" \
+        || fail "dependent of overridden package was not rebuilt"
+    if grep -aq ">>> ext-local .* sstate cache hit" "$tmp/ov-warm.log" || \
+       grep -aq ">>> ext-app .* sstate cache hit" "$tmp/ov-warm.log"; then
+        fail "overridden package or dependent unexpectedly hit cache"
+    fi
+    if compgen -G "$ovcache/ext-local-*.manifest" >/dev/null || \
+       compgen -G "$ovcache/ext-app-*.manifest" >/dev/null; then
+        fail "overridden package or dependent published a cache manifest"
+    fi
+    verify_cache_manifests "$ovcache" >/dev/null
+    pass "override package and recursive dependents bypass cache; unrelated packages hit"
+}
+
+# ---------------------------------------------------------------------------
 
 main() {
     local mode="${1:-all}"
@@ -994,6 +1202,9 @@ main() {
         smoke)
             test_smoke
             ;;
+        external)
+            test_external
+            ;;
         all)
             test_compute_hash_real
             test_external_and_local_hash
@@ -1001,12 +1212,13 @@ main() {
             test_relocate
             test_capture
             test_smoke
+            test_external
             ;;
         -h|--help)
-            sed -n '2,20p' "$0"
+            sed -n '2,22p' "$0"
             ;;
         *)
-            echo "Usage: $0 {unit|smoke|all}" >&2
+            echo "Usage: $0 {unit|smoke|external|all}" >&2
             exit 1
             ;;
     esac
