@@ -1,0 +1,135 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile host="app.diagrams.net" modified="2026-12-24T16:00:00.000Z" agent="Claude Code" version="33.0.9" type="device">
+  <diagram id="signatures" name="signatures">
+    <mxGraphModel dx="1100" dy="500" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1100" pageHeight="500" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="txt2" value="sstate-cache: signature computation and cache lookup" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=20;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="20" y="12" width="1060" height="34" as="geometry" />
+        </mxCell>
+        <mxCell id="lane3" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dae8fc;strokeColor=#6c8ebf;strokeWidth=1.5;arcSize=4;" vertex="1" parent="1">
+          <mxGeometry x="20" y="60" width="500" height="420" as="geometry" />
+        </mxCell>
+        <mxCell id="laneh4" value="1. Package signature — .stamp_sstate_checked" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontColor=#222222;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="34" y="68" width="472" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="in5" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#6c8ebf;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="38" y="105" width="235" height="260" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl6" value="Signature inputs" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="46" y="112" width="219" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy7" value="Recipe .mk / .hash&#10;Patch files + global patches&#10;Extra files:&#10;  kconfig, fragments, DTS, logo&#10;Targeted .config values&#10;Source tarball / override tree&#10;Dependency signatures&#10;(BUILD_DIR/.sstate-hashes)" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="48" y="140" width="215" height="219" as="geometry" />
+        </mxCell>
+        <mxCell id="cp8" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dae8fc;strokeColor=#6c8ebf;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="295" y="135" width="205" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl9" value="compute-hash.sh" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="303" y="142" width="189" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy10" value="canonical path-independent&#10;SHA256 input stream" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="305" y="170" width="185" height="49" as="geometry" />
+        </mxCell>
+        <mxCell id="hf11" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#6c8ebf;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="295" y="265" width="205" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl12" value=".sstate-hash" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="303" y="272" width="189" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy13" value="&lt;pkg&gt;-&lt;hash&gt;" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="305" y="300" width="185" height="39" as="geometry" />
+        </mxCell>
+        <mxCell id="nt14" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fffdf0;strokeColor=#6c8ebf;strokeWidth=1.5;dashed=1;dashPattern=6 4;" vertex="1" parent="1">
+          <mxGeometry x="295" y="375" width="205" height="85" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl15" value="Invariant" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=12;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="303" y="382" width="189" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy16" value="Missing dependency state is&#10;a hard error; any dependency&#10;change cascades." style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=11;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="305" y="408" width="185" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="edge17" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=0;strokeWidth=2;endArrow=block;endFill=1;fontSize=11;fontStyle=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="in5" target="cp8">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge18" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=0;strokeWidth=2;endArrow=block;endFill=1;fontSize=11;fontStyle=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="cp8" target="hf11">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="lane19" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff2cc;strokeColor=#d6b656;strokeWidth=1.5;arcSize=4;" vertex="1" parent="1">
+          <mxGeometry x="550" y="60" width="530" height="420" as="geometry" />
+        </mxCell>
+        <mxCell id="laneh20" value="2. Cache lookup — manifest verification" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontColor=#222222;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="564" y="68" width="502" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="mf21" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#d6b656;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="570" y="115" width="155" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl22" value="Cache entry" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="578" y="122" width="139" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy23" value="&lt;pkg&gt;-&lt;hash&gt;&#10;.manifest" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="580" y="150" width="135" height="49" as="geometry" />
+        </mxCell>
+        <mxCell id="vf24" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fff2cc;strokeColor=#d6b656;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="755" y="115" width="150" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl25" value="manifest-verify" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="763" y="122" width="134" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy26" value="expected phases&#10;required files&#10;artifact size" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=11;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="765" y="150" width="130" height="49" as="geometry" />
+        </mxCell>
+        <mxCell id="dec27" value="Valid&#10;entry?" style="rhombus;whiteSpace=wrap;html=0;fontSize=13;fontStyle=1;fillColor=#fff2cc;strokeColor=#d6b656;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="945" y="110" width="115" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="edge28" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=0;strokeWidth=2;endArrow=block;endFill=1;fontSize=11;fontStyle=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="mf21" target="vf24">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge29" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=0;strokeWidth=2;endArrow=block;endFill=1;fontSize=11;fontStyle=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="vf24" target="dec27">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge30" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=0;strokeWidth=2;endArrow=block;endFill=1;fontSize=11;fontStyle=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="hf11" target="mf21">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="535" y="305" />
+              <mxPoint x="535" y="160" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="ms31" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffe6cc;strokeColor=#d79b00;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="570" y="280" width="195" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl32" value="MISS" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="578" y="287" width="179" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy33" value="build, install, track&#10;capture tarballs&#10;publish manifest&#10;(see Figure 2)" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="580" y="316" width="175" height="108" as="geometry" />
+        </mxCell>
+        <mxCell id="ht34" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#d5e8d4;strokeColor=#82b366;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="795" y="280" width="265" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl35" value="HIT" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="803" y="287" width="249" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy36" value="restore 4 tarballs&#10;apply deletions&#10;relocate paths&#10;(see Figure 3)" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="805" y="316" width="245" height="108" as="geometry" />
+        </mxCell>
+        <mxCell id="edge37" value="yes" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=0;strokeWidth=2;endArrow=block;endFill=1;fontSize=11;fontStyle=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.65;entryY=0;strokeColor=#2d7600;fontColor=#2d7600;" edge="1" parent="1" source="dec27" target="ht34">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge38" value="no" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=0;strokeWidth=2;endArrow=block;endFill=1;fontSize=11;fontStyle=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;strokeColor=#b45f06;fontColor=#b45f06;" edge="1" parent="1" source="dec27" target="ms31">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1002" y="245" />
+              <mxPoint x="667" y="245" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="txt39" value="Lookup result selects the restore-only path (HIT) or the normal build path (MISS)." style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=11;fontColor=#333333;" vertex="1" parent="1">
+          <mxGeometry x="570" y="445" width="490" height="25" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

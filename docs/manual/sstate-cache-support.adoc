@@ -25,9 +25,9 @@ in +Build options+. When enabled, Buildroot will:
   package into the target, staging, host and images directories, along
   with a completion manifest, and store them in the cache directory.
 * On subsequent builds with a matching signature (cache hit): verify the
-  manifest and artifact checksums, restore the cached files in parallel,
-  apply recorded deletions and relocate embedded paths where needed. The
-  configure, build and install steps are then skipped.
+  manifest metadata and artifact sizes, restore the cached files in
+  parallel, apply recorded deletions and relocate embedded paths where
+  needed. The configure, build and install steps are then skipped.
 
 The cache directory is configured with +BR2_SSTATE_CACHE_DIR+, which
 defaults to +$HOME/.buildroot-sstate-cache+. It is located outside of the
@@ -60,6 +60,8 @@ signature from the following inputs:
 . The exact state signatures of all recursive dependencies. If a
   dependency's recipe, configuration, source or own dependencies change,
   all packages depending on it automatically get a new signature.
+
+image::sstate-cache-signatures.svg[Signature computation and cache lookup]
 
 The signature for each package is saved in
 +<cache>/hashes/<pkg>-<hash>.hash+ and a debug log showing the exact
@@ -98,8 +100,20 @@ generation and finalization continue to work normally.
 
 Artifacts are built from the tracked file and directory lists.
 
+image::sstate-cache-cache-miss.svg[Cache miss flow, artifact capture and cache directory layout]
+
 [[sstate-cache-cross-directory]]
-===== Reusing the cache across output directories
+===== Cache hit flow and cross-output relocation
+
+On a cache hit, Buildroot restores all four phase tarballs in parallel,
+applies the recorded deletions, relocates embedded output paths and marks
+the package as restored. The configure, build and install steps,
+post-install fixups and size scans are skipped. The download, extract and
+patch steps still run, and the restored per-package file lists are
+reconstructed from the artifacts so that package file-list generation and
+finalization continue to work normally.
+
+image::sstate-cache-cache-hit.svg[Cache hit restore-only flow and relocation]
 
 Artifacts built in one output directory may contain absolute paths
 pointing to that directory. When restoring into a different +O=+ output

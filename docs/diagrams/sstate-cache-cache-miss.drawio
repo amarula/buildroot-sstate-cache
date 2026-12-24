@@ -1,0 +1,149 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile host="app.diagrams.net" modified="2026-12-24T16:00:00.000Z" agent="Claude Code" version="33.0.9" type="device">
+  <diagram id="cache-miss" name="cache-miss">
+    <mxGraphModel dx="1150" dy="760" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1150" pageHeight="760" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="txt2" value="sstate-cache: cache miss — build, capture and publish" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=20;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="20" y="12" width="1110" height="34" as="geometry" />
+        </mxCell>
+        <mxCell id="lane3" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffe6cc;strokeColor=#d79b00;strokeWidth=1.5;arcSize=4;" vertex="1" parent="1">
+          <mxGeometry x="20" y="60" width="1110" height="455" as="geometry" />
+        </mxCell>
+        <mxCell id="laneh4" value="Cache MISS flow" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontColor=#222222;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="34" y="68" width="1082" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="bd5" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffe6cc;strokeColor=#d79b00;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="35" y="105" width="190" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl6" value="Build" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="43" y="112" width="174" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy7" value="download&#10;extract · patch&#10;configure&#10;build" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="45" y="140" width="170" height="109" as="geometry" />
+        </mxCell>
+        <mxCell id="bf8" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#d79b00;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="243" y="105" width="180" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl9" value="pkg_size_before" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="251" y="112" width="164" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy10" value="snapshot files,&#10;symlinks and&#10;directories" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="253" y="140" width="160" height="109" as="geometry" />
+        </mxCell>
+        <mxCell id="is11" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#d79b00;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="441" y="105" width="205" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl12" value="Install phases" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="449" y="112" width="189" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy13" value="target / staging&#10;host / images&#10;&#10;File-list capture&#10;(pkg_size_before/after)" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="451" y="140" width="185" height="109" as="geometry" />
+        </mxCell>
+        <mxCell id="af14" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#d79b00;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="664" y="105" width="180" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl15" value="pkg_size_after" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="672" y="112" width="164" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy16" value="new files&#10;new directories&#10;deleted paths" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="674" y="140" width="160" height="109" as="geometry" />
+        </mxCell>
+        <mxCell id="ct17" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffe6cc;strokeColor=#d79b00;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="862" y="105" width="245" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl18" value="sstate-artifacts.sh capture" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="870" y="112" width="229" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy19" value="four phase .tar.gz&#10;(empty phases are valid)&#10;&#10;--no-recursion on&#10;tracked paths" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="872" y="140" width="225" height="109" as="geometry" />
+        </mxCell>
+        <mxCell id="edge20" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=0;strokeWidth=2;endArrow=block;endFill=1;fontSize=11;fontStyle=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="bd5" target="bf8">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge21" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=0;strokeWidth=2;endArrow=block;endFill=1;fontSize=11;fontStyle=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="bf8" target="is11">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge22" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=0;strokeWidth=2;endArrow=block;endFill=1;fontSize=11;fontStyle=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="is11" target="af14">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="edge23" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=0;strokeWidth=2;endArrow=block;endFill=1;fontSize=11;fontStyle=1;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="af14" target="ct17">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="tr24" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fffdf0;strokeColor=#d79b00;strokeWidth=1.5;dashed=1;dashPattern=6 4;" vertex="1" parent="1">
+          <mxGeometry x="35" y="285" width="805" height="135" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl25" value="Tracking and capture" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="43" y="292" width="789" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy26" value="pkg_size_before / pkg_size_after diff records installed files, symlinks,&#10;newly created empty directories and removed paths (deleted records)." style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="45" y="320" width="785" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="pb27" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffe6cc;strokeColor=#d79b00;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="862" y="285" width="245" height="135" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl28" value="manifest-publish" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="870" y="292" width="229" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy29" value="under flock lock&#10;sha256 + size&#10;origin output dirs&#10;deleted records" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="872" y="320" width="225" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="edge30" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=0;strokeWidth=2;endArrow=block;endFill=1;fontSize=11;fontStyle=1;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="ct17" target="pb27">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cc31" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#fffdf0;strokeColor=#d79b00;strokeWidth=1.5;dashed=1;dashPattern=6 4;" vertex="1" parent="1">
+          <mxGeometry x="35" y="440" width="1072" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl32" value="Concurrency" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=12;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="43" y="447" width="1056" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy33" value="A per-package/hash lock (.lock-&lt;pkg&gt;-&lt;hash&gt;) serializes cache writers. The manifest is published&#10;only after all phase tarballs exist, so readers never observe a partial cache entry." style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=11;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="45" y="473" width="1052" height="21" as="geometry" />
+        </mxCell>
+        <mxCell id="lane34" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#f5f5f5;strokeColor=#666666;strokeWidth=1.5;arcSize=4;" vertex="1" parent="1">
+          <mxGeometry x="20" y="535" width="1110" height="210" as="geometry" />
+        </mxCell>
+        <mxCell id="laneh35" value="Cache directory — BR2_SSTATE_CACHE_DIR (default $HOME/.buildroot-sstate-cache)" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=15;fontColor=#222222;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="34" y="543" width="1082" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="a36" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#666666;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="35" y="575" width="275" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl37" value="Phase artifacts" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=13;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="43" y="582" width="259" height="23" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy38" value="&lt;pkg&gt;-&lt;hash&gt;-target.tar.gz&#10;&lt;pkg&gt;-&lt;hash&gt;-staging.tar.gz&#10;&lt;pkg&gt;-&lt;hash&gt;-host.tar.gz&#10;&lt;pkg&gt;-&lt;hash&gt;-images.tar.gz" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=11;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="45" y="609" width="255" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="b39" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#666666;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="330" y="575" width="365" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl40" value="Completion manifest (v2)" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=13;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="338" y="582" width="349" height="23" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy41" value="package / hash&#10;origin-*-dir paths&#10;phase &lt;name&gt; &lt;sha256&gt; &lt;size&gt; &lt;file&gt;&#10;deleted &lt;phase&gt; &lt;path&gt;" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=11;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="340" y="609" width="345" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="c42" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#666666;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="715" y="575" width="210" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl43" value="Signatures and locks" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=13;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="723" y="582" width="194" height="23" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy44" value="hashes/&lt;pkg&gt;-&lt;hash&gt;.hash&#10;hashes/&lt;pkg&gt;-&lt;hash&gt;.log&#10;.lock-&lt;pkg&gt;-&lt;hash&gt;" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=11;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="725" y="609" width="190" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="d45" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#ffffff;strokeColor=#666666;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="945" y="575" width="165" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="ttl46" value="Shared across O=" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=13;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="953" y="582" width="149" height="23" as="geometry" />
+        </mxCell>
+        <mxCell id="bdy47" value="same output dir:&#10;  relocation is a no-op&#10;different output dir:&#10;  origin paths are relocated" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=11;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="955" y="609" width="145" height="110" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
