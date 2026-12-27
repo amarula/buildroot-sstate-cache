@@ -332,3 +332,40 @@ sections.
 
 Comparing the debug logs for two different hashes of the same package
 shows exactly which input changed between builds.
+
+Cache hits print a +sstate cache hit - restoring artifacts+ message, while
+cache misses print +sstate cache miss - rebuilding+ together with the
+package signature hash and the path of its debug log. Forced rebuilds
+print +sstate cache miss - forced rebuild+, and packages bypassed because
+of an override print +sstate cache bypassed - excluded from cache+.
+
+To get a summary of the current build and cache, run +make sstate-stats+:
+
+----
+$ make sstate-stats
+sstate-cache statistics
+cache-dir: /home/user/.buildroot-sstate-cache
+cache-manifests: 82
+cache-artifacts: 328
+cache-size: 303M
+cache-size-kb: 310272
+hash-files: 82
+build-dir: /home/user/buildroot/output/build
+packages: 74
+hits: 68
+misses: 6
+excluded: 0
+restored-packages:
+  busybox <hash>
+  ...
+missed-packages:
+  linux <hash>
+  ...
+excluded-packages:
+----
+
+The report lists cache manifests, artifacts and size, signature hash
+files, and the current build's hit, miss and excluded package counts with
+the corresponding package names and hashes. Pass +--summary+ to the
+script together with +--build-dir+ and +--cache-dir+ to print only the
+summary counts.

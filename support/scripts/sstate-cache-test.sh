@@ -23,6 +23,7 @@ TOPDIR=$(cd "$(dirname "$0")/../.." && pwd)
 HASH_SCRIPT="$TOPDIR/support/scripts/compute-hash.sh"
 CAPTURE_SCRIPT="$TOPDIR/support/scripts/sstate-artifacts.sh"
 RELOCATE_SCRIPT="$TOPDIR/support/scripts/sstate-relocate.sh"
+STATS_SCRIPT="$TOPDIR/support/scripts/sstate-stats.sh"
 DEFCONFIG="$TOPDIR/configs/sstate-cache-test_defconfig"
 JOBS="${JOBS:-8}"
 
@@ -517,6 +518,50 @@ EOF
     pass "docker-run mounts and exports the sstate cache directory"
 }
 
+test_sstate_stats() {
+    echo "== sstate-stats report tests"
+    local tmp="$WORK/sstate-stats"
+    mkdir -p "$tmp/build/hitpkg-1.0" "$tmp/build/misspkg-2.0" \
+        "$tmp/build/exclpkg-3.0" "$tmp/cache/hashes"
+    printf 'hitpkg\n' > "$tmp/build/hitpkg-1.0/.sstate-pkgname"
+    printf 'h1\n' > "$tmp/build/hitpkg-1.0/.sstate-hash"
+    : > "$tmp/build/hitpkg-1.0/.sstate-hit"
+    printf 'misspkg\n' > "$tmp/build/misspkg-2.0/.sstate-pkgname"
+    printf 'h2\n' > "$tmp/build/misspkg-2.0/.sstate-hash"
+    printf 'exclpkg\n' > "$tmp/build/exclpkg-3.0/.sstate-pkgname"
+    : > "$tmp/build/exclpkg-3.0/.sstate-excluded"
+    : > "$tmp/cache/hitpkg-h1.manifest"
+    : > "$tmp/cache/hitpkg-h1-target.tar.gz"
+    : > "$tmp/cache/hashes/hitpkg-h1.hash"
+
+    local out summary
+    out=$("$STATS_SCRIPT" --build-dir "$tmp/build" --cache-dir "$tmp/cache")
+    assert_eq "$(printf '%s\n' "$out" | sed -n 's/^cache-manifests: //p')" "1" \
+        "sstate-stats did not report cache manifest count"
+    assert_eq "$(printf '%s\n' "$out" | sed -n 's/^cache-artifacts: //p')" "1" \
+        "sstate-stats did not report cache artifact count"
+    assert_eq "$(printf '%s\n' "$out" | sed -n 's/^packages: //p')" "3" \
+        "sstate-stats did not report build package count"
+    assert_eq "$(printf '%s\n' "$out" | sed -n 's/^hits: //p')" "1" \
+        "sstate-stats did not report hit count"
+    assert_eq "$(printf '%s\n' "$out" | sed -n 's/^misses: //p')" "1" \
+        "sstate-stats did not report miss count"
+    assert_eq "$(printf '%s\n' "$out" | sed -n 's/^excluded: //p')" "1" \
+        "sstate-stats did not report excluded count"
+    printf '%s\n' "$out" | grep -qx '  hitpkg h1' \
+        || fail "sstate-stats did not list restored package"
+    printf '%s\n' "$out" | grep -qx '  misspkg h2' \
+        || fail "sstate-stats did not list missed package"
+    printf '%s\n' "$out" | grep -qx '  exclpkg' \
+        || fail "sstate-stats did not list excluded package"
+
+    summary=$("$STATS_SCRIPT" --build-dir "$tmp/build" --cache-dir "$tmp/cache" --summary)
+    if printf '%s\n' "$summary" | grep -q '^restored-packages:'; then
+        fail "sstate-stats --summary unexpectedly printed package lists"
+    fi
+    pass "sstate-stats reports build and cache statistics"
+}
+
 test_manifest() {
     echo "== manifest helper unit tests"
     local tmp="$WORK/manifest"
@@ -853,6 +898,8 @@ test_smoke() {
     if grep -RFq "$tmp" "$CACHE/hashes"/*.log; then
         fail "absolute test directory path leaked into hash logs"
     fi
+    grep -aq "sstate cache miss - rebuilding (hash " "$tmp/cold.log" \
+        || fail "cold build did not log sstate cache miss messages"
     pass "cold build produced valid cache manifests and path-independent hashes"
 
     echo "-- warm rebuild after make clean"
@@ -875,6 +922,18 @@ test_smoke() {
     [ "$hits" -gt 0 ] || fail "warm rebuild did not use the cache"
     verify_cache_manifests "$CACHE" >/dev/null
     pass "warm rebuild reused cache restore-only with identical signatures and file lists ($hits hits)"
+
+    BR2_SSTATE_CACHE_DIR="$CACHE" make -s -C "$TOPDIR" O="$out" sstate-stats \
+        > "$tmp/stats.log" 2>&1
+    local stats_hits
+    stats_hits=$(sed -n 's/^hits: //p' "$tmp/stats.log")
+    [ -n "$stats_hits" ] && [ "$stats_hits" -gt 0 ] \
+        || fail "sstate-stats did not report cache hits after warm build"
+    grep -q '^cache-manifests: ' "$tmp/stats.log" \
+        || fail "sstate-stats did not report cache directory statistics"
+    grep -q '^  busybox ' "$tmp/stats.log" \
+        || fail "sstate-stats did not list restored busybox package"
+    pass "sstate-stats reports cache and restored package statistics"
 
     echo "-- second output directory with the same cache"
     # Move the origin output directory away so that stale absolute paths would
@@ -1195,6 +1254,8 @@ EOF
         || fail "busybox missing from packages-file-list.txt after PPD cold build"
     [ -d "$out/per-package/busybox/target" ] \
         || fail "busybox per-package target directory was not created"
+    grep -aq "sstate cache miss - rebuilding (hash " "$tmp/cold.log" \
+        || fail "PPD cold build did not log sstate cache miss messages"
     assert_eq "$(cat "$out/images/ext-img1.txt")" "img 1 v1" \
         "ext-img1 image output is wrong after PPD cold build"
     assert_eq "$(cat "$out/images/ext-img2.txt")" "img 2 v1" \
@@ -1234,6 +1295,13 @@ EOF
     assert_eq "$(cat "$out/images/ext-img2.txt")" "img 2 v1" \
         "ext-img2 image output was not restored after PPD warm build"
     verify_cache_manifests "$cache" >/dev/null
+    BR2_SSTATE_CACHE_DIR="$cache" make -s -C "$TOPDIR" O="$out" sstate-stats \
+        > "$tmp/stats.log" 2>&1
+    stats_hits=$(sed -n 's/^hits: //p' "$tmp/stats.log")
+    [ -n "$stats_hits" ] && [ "$stats_hits" -gt 0 ] \
+        || fail "sstate-stats did not report PPD cache hits"
+    grep -q '^  busybox ' "$tmp/stats.log" \
+        || fail "sstate-stats did not list restored PPD busybox package"
     pass "parallel PPD warm rebuild restored cache and finalized output ($hits hits)"
 
     echo "-- parallel PPD cross-output relocation"
@@ -1565,6 +1633,7 @@ main() {
             test_external_and_local_hash
             test_host_env_hash
             test_docker_run_cache_mount
+            test_sstate_stats
             test_manifest
             test_relocate
             test_capture
@@ -1583,6 +1652,7 @@ main() {
             test_external_and_local_hash
             test_host_env_hash
             test_docker_run_cache_mount
+            test_sstate_stats
             test_manifest
             test_relocate
             test_capture

@@ -622,18 +622,22 @@ $(BUILD_DIR)/%/.stamp_sstate_checked:
 			rm -f "$(@D)/.sstate-hash" "$(@D)/.sstate-force-miss" \
 				"$(SSTATE_STATE_DIR)/$($(PKG)_NAME).hash"; \
 			: > "$(SSTATE_STATE_DIR)/$($(PKG)_NAME).excluded"; \
+			echo "$($(PKG)_NAME)" > "$(@D)/.sstate-pkgname"; \
 			touch "$(@D)/.sstate-excluded"; \
+			$(call MESSAGE,"sstate cache bypassed - excluded from cache"); \
 		else \
 			rm -f "$(SSTATE_STATE_DIR)/$($(PKG)_NAME).excluded"; \
 			$(call sstate-compute-hash) || exit 1; \
 			echo "$($(PKG)_NAME)" > "$(@D)/.sstate-pkgname"; \
+			SSTATE_HASH=$$(cat "$(@D)/.sstate-hash"); \
 			SSTATE_FORCE_MISS="no"; \
 			if [ -f "$(@D)/.sstate-force-miss" ]; then \
 				SSTATE_FORCE_MISS="yes"; \
 				rm -f "$(@D)/.sstate-force-miss"; \
 			fi; \
-			if [ "$${SSTATE_FORCE_MISS}" = "no" ]; then \
-				SSTATE_HASH=$$(cat "$(@D)/.sstate-hash"); \
+			if [ "$${SSTATE_FORCE_MISS}" = "yes" ]; then \
+				$(call MESSAGE,"sstate cache miss - forced rebuild (hash $${SSTATE_HASH}, log $(SSTATE_HASH_DIR)/$($(PKG)_NAME)-$${SSTATE_HASH}.log)"); \
+			else \
 				exec 9>"$(SSTATE_DIR)/.lock-$($(PKG)_NAME)-$${SSTATE_HASH}"; \
 				flock -x 9; \
 				if $(call sstate-check-cache); then \
@@ -648,6 +652,9 @@ $(BUILD_DIR)/%/.stamp_sstate_checked:
 							touch "$(@D)/.sstate-reprepare-ppd"; \
 						fi; \
 					fi; \
+				fi; \
+				if [ ! -f "$(@D)/.sstate-hit" ]; then \
+					$(call MESSAGE,"sstate cache miss - rebuilding (hash $${SSTATE_HASH}, log $(SSTATE_HASH_DIR)/$($(PKG)_NAME)-$${SSTATE_HASH}.log)"); \
 				fi; \
 				flock -u 9 || true; \
 			fi; \

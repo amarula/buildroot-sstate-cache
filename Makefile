@@ -1169,6 +1169,14 @@ clean:
 		$(BUILD_DIR) $(BASE_DIR)/staging \
 		$(LEGAL_INFO_DIR) $(GRAPHS_DIR) $(PER_PACKAGE_DIR) $(O)/pkg-stats.*
 
+.PHONY: sstate-stats
+sstate-stats:
+	@$(call MESSAGE,"Collecting sstate cache statistics")
+	$(Q)$(TOPDIR)/support/scripts/sstate-stats.sh \
+		--build-dir "$(BUILD_DIR)" \
+		--cache-dir "$(SSTATE_DIR)" \
+		--hash-dir "$(SSTATE_HASH_DIR)"
+
 .PHONY: distclean
 distclean: clean
 ifeq ($(O),$(CURDIR)/output)
@@ -1261,6 +1269,7 @@ help:
 	@echo '  printvars              - dump internal variables selected with VARS=...'
 	@echo '  show-vars              - dump all internal variables as a JSON blurb; use VARS=...'
 	@echo '                           to limit the list to variables names matching that pattern'
+	@echo '  sstate-stats           - report sstate cache statistics for the current build'
 	@echo
 	@echo '  make V=0|1             - 0 => quiet build (default), 1 => verbose build'
 	@echo '  make O=dir             - Locate all output files in "dir", including .config'
