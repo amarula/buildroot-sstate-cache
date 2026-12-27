@@ -21,6 +21,13 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ "${SSTATE_RELOCATE_BASH:-0}" != "1" ] && \
+   command -v python3 >/dev/null 2>&1 && \
+   [ -f "$SCRIPT_DIR/sstate-relocate.py" ]; then
+    exec python3 "$SCRIPT_DIR/sstate-relocate.py" "$@"
+fi
+
 MANIFEST=""
 NEW_BASE_DIR=""
 NEW_HOST_DIR=""

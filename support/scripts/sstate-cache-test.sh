@@ -610,8 +610,11 @@ test_manifest() {
 }
 
 test_relocate() {
-    echo "== relocation unit tests"
-    local tmp="$WORK/relocate"
+    local impl="python3"
+    [ "${SSTATE_RELOCATE_BASH:-0}" = "1" ] && impl="bash fallback"
+    echo "== relocation unit tests ($impl)"
+    local variant="${SSTATE_RELOCATE_BASH:+bash}"
+    local tmp="$WORK/relocate${variant:+-$variant}"
     local old_base="$tmp/old-base"
     local old_host="$old_base/host"
     local old_staging="$old_host/sysroot"
@@ -631,6 +634,7 @@ libdir=$old_staging/usr/lib
 target=$old_target/usr
 base=$old_base
 EOF
+    chmod 0444 "$tmp/src/host/share/demo.pc"
     ln -s "$old_host/share/real" "$tmp/src/host/share/abs-link"
     ln -s demo.pc "$tmp/src/host/share/rel-link"
     printf '\x00\x01\x02\x03binary\n' > "$tmp/src/host/share/data.bin"
@@ -659,6 +663,8 @@ EOF
         "absolute symlink target was not relocated"
     assert_eq "$(readlink "$new_host/share/rel-link")" "demo.pc" \
         "relative symlink target was changed"
+    assert_eq "$(stat -c %a "$new_host/share/demo.pc")" "444" \
+        "file mode was not preserved during relocation"
     [ ! -s "$tmp/relocate.err" ] \
         || fail "relocation emitted warnings for binary files: $(cat "$tmp/relocate.err")"
     cmp -s "$tmp/src/host/share/data.bin" "$new_host/share/data.bin" \
@@ -674,6 +680,7 @@ EOF
     local nested_binaries="$nested_base/images"
     local nested_restore="$tmp/restore-nested"
     mkdir -p "$nested_restore"
+    chmod 644 "$tmp/src/host/share/demo.pc"
     cat > "$tmp/src/host/share/demo.pc" <<EOF
 prefix=$old_host
 libdir=$old_staging/usr/lib
@@ -1622,6 +1629,15 @@ EOF
     pass "PPD override package and recursive dependents bypass cache; unrelated packages hit"
 }
 
+run_relocation_tests() {
+    if command -v python3 >/dev/null 2>&1; then
+        test_relocate
+        ( SSTATE_RELOCATE_BASH=1 test_relocate )
+    else
+        test_relocate
+    fi
+}
+
 # ---------------------------------------------------------------------------
 
 main() {
@@ -1635,7 +1651,7 @@ main() {
             test_docker_run_cache_mount
             test_sstate_stats
             test_manifest
-            test_relocate
+            run_relocation_tests
             test_capture
             ;;
         smoke)
@@ -1654,7 +1670,7 @@ main() {
             test_docker_run_cache_mount
             test_sstate_stats
             test_manifest
-            test_relocate
+            run_relocation_tests
             test_capture
             test_smoke
             test_ppd

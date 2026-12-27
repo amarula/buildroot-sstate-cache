@@ -148,6 +148,11 @@ recorded in the manifest to relocate the restored files:
   rewritten to the corresponding new directory; relative symbolic links
   are left unchanged.
 
+Relocation is performed by +support/scripts/sstate-relocate.py+ when a
++python3+ interpreter is available on the build host. It uses only the
+Python standard library; if +python3+ is not available,
++sstate-relocate.sh+ falls back to its pure Bash implementation.
+
 When the manifest origin paths already match the current output
 directory, relocation is a no-op. Buildroot adds +host-patchelf+ as a
 dependency of all packages (except +host-skeleton+ and +host-patchelf+
