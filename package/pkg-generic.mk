@@ -196,6 +196,26 @@ sstate-installation-locations = target staging host images
 # cache-hit marker in its build directory.
 sstate-phase-hit = $(and $(filter y,$(BR2_SSTATE_CACHE)),$(wildcard $(1)/.sstate-hit))
 
+# sstate-global-patches
+# Emit --patch arguments for package and global patches actually applied to
+# the package. Normal patch discovery reuses pkg-patches-dirs (versioned
+# subdirectory if present, otherwise the package directory), matching the
+# patch application logic. GCC and Linux headers have special global patch
+# directory layouts handled below; remote <pkg>_PATCH entries are hashed from
+# DL_DIR in sstate-compute-hash.
+define sstate-global-patches
+	$(foreach dir,$(call pkg-patches-dirs,$(PKG)), \
+		$(foreach p,$(sort $(wildcard $(dir)/*.patch)),--patch '$(p)')) \
+	$(if $(filter gcc-final gcc-initial,$($(PKG)_RAWNAME)), \
+		$(foreach d,$(call qstrip,$(BR2_GLOBAL_PATCH_DIR)), \
+			$(foreach dir,$(wildcard $(d)/gcc/$(GCC_VERSION)) $(wildcard $(d)/gcc), \
+				$(foreach p,$(sort $(wildcard $(dir)/*.patch)),--patch '$(p)')))) \
+	$(if $(filter linux-headers,$($(PKG)_RAWNAME)), \
+		$(if $(filter y,$(BR2_KERNEL_HEADERS_AS_KERNEL)), \
+			$(foreach d,$(call qstrip,$(BR2_GLOBAL_PATCH_DIR)), \
+				$(foreach p,$(sort $(wildcard $(d)/linux/*.patch)),--patch '$(p)'))))
+endef
+
 # sstate-compute-hash
 # Called from .stamp_sstate_checked. Package patches from package/global patch
 # directories are discovered with the same pkg-patches-dirs logic used when
@@ -215,8 +235,7 @@ define sstate-compute-hash
 			--local-src '$(call qstrip,$($(PKG)_SITE))', \
 			$(if $($(PKG)_SOURCE),--source "$($(PKG)_DL_DIR)/$($(PKG)_SOURCE)",) \
 			$(if $($(PKG)_OVERRIDE_SRCDIR),--override-src "$(call qstrip,$($(PKG)_OVERRIDE_SRCDIR))",) \
-			$(foreach dir,$(call pkg-patches-dirs,$(PKG)), \
-				$(foreach p,$(sort $(wildcard $(dir)/*.patch)),--patch '$(p)')) \
+			$(call sstate-global-patches) \
 			$(foreach p,$(sort $($(PKG)_PATCH)), \
 				$(if $(findstring ://,$(p)), \
 					--patch '$($(PKG)_DL_DIR)/$(notdir $(p))', \

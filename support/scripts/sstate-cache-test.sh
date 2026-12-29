@@ -164,6 +164,29 @@ EOF
     fi
     pass "hash input contains no absolute checkout paths"
 
+    # The global patch directory path itself must not invalidate a package;
+    # applicable global patch files are hashed as --patch inputs instead.
+    printf 'BR2_GLOBAL_PATCH_DIR="/global-patch/a"\n' >> "$root_a/.config"
+    local h_gp1 h_gp2
+    h_gp1=$(run_hash "$root_a" demo "$state" out-gp1 \
+        --source "$root_a/demo-1.0.tar.gz" \
+        --patch "$root_a/extra/0001-demo.patch" \
+        --extra-file "$root_a/extra/demo.config" \
+        --dep depa --dep depb)
+    assert_eq "$h_a" "$h_gp1" \
+        "BR2_GLOBAL_PATCH_DIR path must not change package hash"
+    sed -i 's#^BR2_GLOBAL_PATCH_DIR=.*#BR2_GLOBAL_PATCH_DIR="/global-patch/b"#' \
+        "$root_a/.config"
+    h_gp2=$(run_hash "$root_a" demo "$state" out-gp2 \
+        --source "$root_a/demo-1.0.tar.gz" \
+        --patch "$root_a/extra/0001-demo.patch" \
+        --extra-file "$root_a/extra/demo.config" \
+        --dep depa --dep depb)
+    assert_eq "$h_gp1" "$h_gp2" \
+        "different BR2_GLOBAL_PATCH_DIR paths must produce the same hash"
+    sed -i '/^BR2_GLOBAL_PATCH_DIR=/d' "$root_a/.config"
+    pass "global patch directory path does not invalidate package hashes"
+
     # Package-specific config must invalidate the hash
     sed -i 's/BR2_PACKAGE_DEMO_ENABLE=y/BR2_PACKAGE_DEMO_ENABLE=n/' "$root_a/.config"
     local h_cfg

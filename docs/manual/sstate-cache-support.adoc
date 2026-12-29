@@ -54,6 +54,9 @@ signature from the following inputs:
   entries
 . All downloaded patches applied to the package, including patches from
   +BR2_GLOBAL_PATCH_DIR+
+  (only the patch files actually applicable to the package are hashed,
+  so differing board-specific global patch directory paths do not
+  invalidate unrelated packages)
 . Extra files referenced by the package configuration, such as kconfig
   files and fragments, custom DTS files, the kernel custom logo, and
   files declared through +<PKG>_EXTRA_SOURCES+ (or the legacy
@@ -61,7 +64,7 @@ signature from the following inputs:
 . A targeted subset of Buildroot configuration variables that affect
   binary build output (architecture, compiler and toolchain settings,
   optimization and hardening options, debug/strip settings, init system,
-  global patch directory, etc.), plus non-path +BR2_EXTERNAL_*+ options.
+  etc.), plus non-path +BR2_EXTERNAL_*+ options.
   Package-specific configuration options are matched using the package
   name, so adding or removing unrelated packages does not invalidate the
   cache.
@@ -311,7 +314,7 @@ from cache (cache hit), inspect the debug log file:
 
 ----
 $ cat ~/.buildroot-sstate-cache/hashes/linux-<hash>.log
-schema sstate-hash-v7
+schema sstate-hash-v8
 section package-dir
 file boot/linux/linux.mk 644 <sha256>
 ...
