@@ -49,6 +49,11 @@ Options:
                            before starting (default: 5; 0 disables).
   --allow-tmp              Allow work/cache/results/dl paths under /tmp or
                            /dev/shm. Refused by default to avoid tmpfs use.
+  --drop-caches            Sync and drop Linux filesystem caches before
+                           every timed phase using /proc/sys/vm/drop_caches.
+                           Requires root or passwordless sudo.
+  --drop-caches-cmd CMD    Custom command to drop caches when --drop-caches
+                           is enabled (run with sh -c after sync).
   --baseline results.json  Compare against a previous results.json.
   --dry-run                Validate inputs and print planned phases only.
   -h, --help               Show this help.
@@ -104,6 +109,8 @@ KEEP_OUTPUTS=0
 NO_PREFETCH=0
 MIN_FREE_GB=5
 ALLOW_TMP=0
+DROP_CACHES=0
+DROP_CACHES_CMD=""
 BASELINE=""
 DRY_RUN=0
 declare -a VARIANT_SPECS=()
@@ -147,6 +154,12 @@ while [ $# -gt 0 ]; do
             MIN_FREE_GB="$2"; shift 2 ;;
         --allow-tmp)
             ALLOW_TMP=1; shift ;;
+        --drop-caches)
+            DROP_CACHES=1; shift ;;
+        --drop-caches-cmd)
+            [ $# -ge 2 ] || die "--drop-caches-cmd requires an argument"
+            DROP_CACHES=1
+            DROP_CACHES_CMD="$2"; shift 2 ;;
         --baseline)
             [ $# -ge 2 ] || die "--baseline requires an argument"
             BASELINE="$2"; shift 2 ;;
@@ -338,6 +351,9 @@ print_dry_run_plan() {
             done
         fi
     done
+    if [ "$DROP_CACHES" -eq 1 ]; then
+        echo "[dry-run] drop-caches: enabled before every timed phase (${DROP_CACHES_CMD:-default /proc/sys/vm/drop_caches})"
+    fi
     echo "[dry-run] planned commands: make defconfig + merge BR2_SSTATE_CACHE fragment + olddefconfig; make -j$JOBS; sstate-stats --format json; sstate-bench-report.py"
     if [ "$NO_PREFETCH" -eq 0 ]; then
         echo "[dry-run] prefetch: make source for each variant into $DL_DIR (untimed)"
@@ -407,6 +423,16 @@ meta_line "jobs" "$JOBS"
 meta_line "scenarios" "$SCENARIO_LIST"
 meta_line "variants" "$variant_meta"
 meta_line "repeat" "$REPEAT"
+if [ "$DROP_CACHES" -eq 1 ]; then
+    meta_line "drop_caches" "yes"
+    if [ -n "$DROP_CACHES_CMD" ]; then
+        meta_line "drop_caches_cmd" "custom"
+    else
+        meta_line "drop_caches_cmd" "default"
+    fi
+else
+    meta_line "drop_caches" "no"
+fi
 
 make_defconfig() {
     local out="$1" defconfig="$2" logfile="$3"
@@ -453,6 +479,28 @@ prepare_phase_output() {
     fi
 }
 
+drop_filesystem_caches() {
+    local phase="$1"
+    [ "$DROP_CACHES" -eq 1 ] || return 0
+    log "dropping filesystem caches before phase $phase"
+    sync
+    if [ -n "$DROP_CACHES_CMD" ]; then
+        if ! sh -c "$DROP_CACHES_CMD"; then
+            die "failed to drop filesystem caches using --drop-caches-cmd"
+        fi
+    elif [ -w /proc/sys/vm/drop_caches ]; then
+        if ! printf '3\n' > /proc/sys/vm/drop_caches; then
+            die "failed to write /proc/sys/vm/drop_caches"
+        fi
+    elif command -v sudo >/dev/null 2>&1; then
+        if ! sudo -n sh -c 'printf "3\n" > /proc/sys/vm/drop_caches'; then
+            die "cannot drop filesystem caches: passwordless sudo is unavailable; run as root or pass --drop-caches-cmd"
+        fi
+    else
+        die "cannot drop filesystem caches: /proc/sys/vm/drop_caches requires root; run as root or pass --drop-caches-cmd"
+    fi
+}
+
 run_timed_phase() {
     local variant="$1" mode="$2" repeat="$3" defconfig="$4" out="$5" \
         cache="$6" use_sstate="$7" phase="$8"
@@ -472,6 +520,7 @@ run_timed_phase() {
     fi
     cmd+=(-j"$JOBS" SSTATE_TIMING=1 SSTATE_TIMING_LOG="$timing_tsv")
 
+    drop_filesystem_caches "$phase"
     log "phase $phase ($mode/$variant) start"
     local start end duration rc
     start=$(date +%s.%N)

@@ -332,6 +332,10 @@ def bench_command(group, variants, group_work, group_results, args):
         cmd.extend(["--min-free-gb", str(args.min_free_gb)])
     if args.allow_tmp:
         cmd.append("--allow-tmp")
+    if args.drop_caches:
+        cmd.append("--drop-caches")
+    if args.drop_caches_cmd:
+        cmd.extend(["--drop-caches-cmd", args.drop_caches_cmd])
     if args.baseline:
         cmd.extend(["--baseline", args.baseline])
     return cmd
@@ -704,6 +708,10 @@ def main(argv):
     parser.add_argument("--no-prefetch", action="store_true")
     parser.add_argument("--min-free-gb", type=int, default=None)
     parser.add_argument("--allow-tmp", action="store_true")
+    parser.add_argument("--drop-caches", action="store_true",
+                        help="Drop filesystem caches before every timed phase")
+    parser.add_argument("--drop-caches-cmd", default="",
+                        help="Custom cache-drop command (implies --drop-caches)")
     parser.add_argument("--baseline", default="")
     parser.add_argument("--force", action="store_true",
                         help="Rerun/overwrite managed group directories")
@@ -711,6 +719,8 @@ def main(argv):
                         help="Run preflight/selection and print the plan")
     args = parser.parse_args(argv)
 
+    if args.drop_caches_cmd:
+        args.drop_caches = True
     if args.max_group_size < 2:
         die("--max-group-size must be at least 2")
     if args.selection is None:
@@ -881,6 +891,7 @@ def main(argv):
         "work_dir": work_dir,
         "results_dir": results_dir,
         "scenarios": args.scenarios,
+        "drop_caches": "yes" if args.drop_caches else "no",
         "preflight_json": preflight_path,
     }
     suite = {

@@ -492,6 +492,15 @@ statistics. By default they are removed to save disk space; logs, timing
 and results remain.
 +--baseline results.json+:: Include a comparison against a previous
 benchmark result in the generated report.
++--drop-caches+:: Sync and drop Linux filesystem caches before every timed
+phase by writing +3+ to +/proc/sys/vm/drop_caches+. This avoids page,
+dentry and inode cache warmth from one phase affecting later phases, so
+all configurations start on equal terms. It requires root or
+passwordless sudo; the benchmark fails rather than silently skipping the
+drop.
++--drop-caches-cmd CMD+:: Use a custom command to drop filesystem caches
+instead of the default +/proc/sys/vm/drop_caches+ write. The command is
+run with +sh -c+ after +sync+. Implies +--drop-caches+.
 +--dry-run+:: Validate arguments and print the planned phases without
 creating the work directory or running any build.
 
@@ -580,8 +589,9 @@ $ support/scripts/sstate-bench-suite.py \
 
 The suite forwards benchmark options to each group invocation:
 +--scenarios+, +--jobs+, +--dl-dir+, +--make-arg+, +--repeat+,
-+--keep-outputs+, +--no-prefetch+, +--min-free-gb+, +--allow-tmp+ and
-+--baseline+. Use +--preflight-json FILE+ to reuse an earlier preflight
++--keep-outputs+, +--no-prefetch+, +--min-free-gb+, +--allow-tmp+,
++--drop-caches+, +--drop-caches-cmd+ and +--baseline+.
+Use +--preflight-json FILE+ to reuse an earlier preflight
 analysis instead of regenerating configs. Completed groups have a
 +results.json+ and are skipped on a later run; use +--force+ to clean and
 rerun group outputs. +--dry-run+ performs preflight and selection, writes

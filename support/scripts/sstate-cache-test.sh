@@ -675,6 +675,7 @@ test_sstate_bench() {
         --variant pro=sstate-cache-test_defconfig \
         --work-dir "$work" \
         --scenarios no-sstate,cold,shared,warm,warm-clean \
+        --drop-caches --drop-caches-cmd true \
         --allow-tmp --dry-run)
     if [ -e "$work" ]; then
         fail "sstate-bench --dry-run created the work directory"
@@ -689,6 +690,8 @@ test_sstate_bench() {
         || fail "sstate-bench dry-run did not plan warm phase"
     printf '%s\n' "$dry" | grep -q 'phase warm-clean-base:' \
         || fail "sstate-bench dry-run did not plan warm-clean phase"
+    printf '%s\n' "$dry" | grep -q 'drop-caches: enabled before every timed phase' \
+        || fail "sstate-bench dry-run did not report cache-drop configuration"
     pass "sstate-bench dry-run prints the complete scenario plan without touching disk"
 
     if "$BENCH_SCRIPT" --variant base=sstate-cache-test_defconfig \
@@ -833,10 +836,13 @@ test_sstate_bench_suite() {
         --preflight-json "$tmp/dry/results/preflight.json" \
         --group custom=a,b \
         --work-dir "$tmp/custom" \
+        --drop-caches --drop-caches-cmd true \
         --allow-tmp --dry-run > "$tmp/custom.log" 2>&1 \
         || fail "sstate-bench-suite explicit-group dry-run failed"
     grep -q 'custom: a -> b' "$tmp/custom.log" \
         || fail "sstate-bench-suite did not honor explicit group"
+    grep -q -- '--drop-caches --drop-caches-cmd true' "$tmp/custom.log" \
+        || fail "sstate-bench-suite did not forward cache-drop options"
     python3 - "$tmp/custom/results/selection.json" <<'PY'
 import json
 import sys
