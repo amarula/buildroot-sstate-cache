@@ -615,6 +615,12 @@ $(BUILD_DIR)/%/.stamp_downloaded:
 $(BUILD_DIR)/%/.stamp_sstate_checked:
 	$(sstate-ppd-prepare)
 	$(Q)if [ "$(BR2_SSTATE_CACHE)" = "y" ]; then \
+		if [ "$(SSTATE_TIMING)" = "1" ]; then \
+			mkdir -p "$$(dirname "$(SSTATE_TIMING_LOG)")"; \
+			SSTATE_T_START=$$(date +%s%N); \
+			SSTATE_T_HASH=0; SSTATE_T_LOCK=0; SSTATE_T_VERIFY=0; \
+			SSTATE_T_PREPARE=0; SSTATE_T_RESTORE=0; SSTATE_T_RELOCATE=0; \
+		fi; \
 		rm -f "$(@D)/.sstate-hit" "$(@D)/.sstate-excluded"; \
 		mkdir -p "$(SSTATE_STATE_DIR)" "$(SSTATE_DIR)"; \
 		$(call sstate-package-excluded); \
@@ -625,9 +631,21 @@ $(BUILD_DIR)/%/.stamp_sstate_checked:
 			echo "$($(PKG)_NAME)" > "$(@D)/.sstate-pkgname"; \
 			touch "$(@D)/.sstate-excluded"; \
 			$(call MESSAGE,"sstate cache bypassed - excluded from cache"); \
+			if [ "$(SSTATE_TIMING)" = "1" ]; then \
+				SSTATE_T_NOW=$$(date +%s%N); \
+				printf 'sstate-check\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+					"$($(PKG)_NAME)" "" "excluded" 0 0 0 0 0 0 \
+					$$(( (SSTATE_T_NOW - SSTATE_T_START) / 1000000 )) \
+					>> "$(SSTATE_TIMING_LOG)" || true; \
+			fi; \
 		else \
 			rm -f "$(SSTATE_STATE_DIR)/$($(PKG)_NAME).excluded"; \
+			if [ "$(SSTATE_TIMING)" = "1" ]; then SSTATE_T_MARK=$$(date +%s%N); fi; \
 			$(call sstate-compute-hash) || exit 1; \
+			if [ "$(SSTATE_TIMING)" = "1" ]; then \
+				SSTATE_T_NOW=$$(date +%s%N); \
+				SSTATE_T_HASH=$$(( (SSTATE_T_NOW - SSTATE_T_MARK) / 1000000 )); \
+			fi; \
 			echo "$($(PKG)_NAME)" > "$(@D)/.sstate-pkgname"; \
 			SSTATE_HASH=$$(cat "$(@D)/.sstate-hash"); \
 			SSTATE_FORCE_MISS="no"; \
@@ -637,24 +655,84 @@ $(BUILD_DIR)/%/.stamp_sstate_checked:
 			fi; \
 			if [ "$${SSTATE_FORCE_MISS}" = "yes" ]; then \
 				$(call MESSAGE,"sstate cache miss - forced rebuild (hash $${SSTATE_HASH}, log $(SSTATE_HASH_DIR)/$($(PKG)_NAME)-$${SSTATE_HASH}.log)"); \
+				if [ "$(SSTATE_TIMING)" = "1" ]; then \
+					SSTATE_T_NOW=$$(date +%s%N); \
+					printf 'sstate-check\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+						"$($(PKG)_NAME)" "$${SSTATE_HASH}" "forced-miss" \
+						"$${SSTATE_T_HASH}" 0 0 0 0 0 \
+						$$(( (SSTATE_T_NOW - SSTATE_T_START) / 1000000 )) \
+						>> "$(SSTATE_TIMING_LOG)" || true; \
+				fi; \
 			else \
+				if [ "$(SSTATE_TIMING)" = "1" ]; then SSTATE_T_MARK=$$(date +%s%N); fi; \
 				exec 9>"$(SSTATE_DIR)/.lock-$($(PKG)_NAME)-$${SSTATE_HASH}"; \
 				flock -x 9; \
+				if [ "$(SSTATE_TIMING)" = "1" ]; then \
+					SSTATE_T_NOW=$$(date +%s%N); \
+					SSTATE_T_LOCK=$$(( (SSTATE_T_NOW - SSTATE_T_MARK) / 1000000 )); \
+					SSTATE_T_MARK=$$SSTATE_T_NOW; \
+				fi; \
 				if $(call sstate-check-cache); then \
+					if [ "$(SSTATE_TIMING)" = "1" ]; then \
+						SSTATE_T_NOW=$$(date +%s%N); \
+						SSTATE_T_VERIFY=$$(( (SSTATE_T_NOW - SSTATE_T_MARK) / 1000000 )); \
+						SSTATE_T_MARK=$$SSTATE_T_NOW; \
+					fi; \
 					$(call MESSAGE,"sstate cache hit - restoring artifacts"); \
-					if $(call sstate-restore-all) && $(call sstate-relocate); then \
-						touch "$(@D)/.sstate-hit"; \
+					if $(call sstate-restore-all); then \
+						if [ "$(SSTATE_TIMING)" = "1" ]; then \
+							SSTATE_T_NOW=$$(date +%s%N); \
+							SSTATE_T_RESTORE=$$(( (SSTATE_T_NOW - SSTATE_T_MARK) / 1000000 )); \
+							SSTATE_T_MARK=$$SSTATE_T_NOW; \
+						fi; \
+						if $(call sstate-relocate); then \
+							touch "$(@D)/.sstate-hit"; \
+						else \
+							echo "WARNING: sstate relocation failed for $($(PKG)_NAME) - rebuilding" >&2; \
+							rm -f "$(SSTATE_DIR)/$($(PKG)_NAME)-$${SSTATE_HASH}.manifest"; \
+							if [ "$(BR2_PER_PACKAGE_DIRECTORIES)" = "y" ]; then \
+								rm -rf "$(PER_PACKAGE_DIR)/$($(PKG)_NAME)"; \
+								touch "$(@D)/.sstate-reprepare-ppd"; \
+							fi; \
+						fi; \
+						if [ "$(SSTATE_TIMING)" = "1" ]; then \
+							SSTATE_T_NOW=$$(date +%s%N); \
+							SSTATE_T_RELOCATE=$$(( (SSTATE_T_NOW - SSTATE_T_MARK) / 1000000 )); \
+						fi; \
 					else \
+						if [ "$(SSTATE_TIMING)" = "1" ]; then \
+							SSTATE_T_NOW=$$(date +%s%N); \
+							SSTATE_T_RESTORE=$$(( (SSTATE_T_NOW - SSTATE_T_MARK) / 1000000 )); \
+						fi; \
+						echo "WARNING: sstate restore failed for $($(PKG)_NAME) - rebuilding" >&2; \
 						rm -f "$(SSTATE_DIR)/$($(PKG)_NAME)-$${SSTATE_HASH}.manifest"; \
-						echo "WARNING: sstate restore or relocation failed for $($(PKG)_NAME) - rebuilding" >&2; \
 						if [ "$(BR2_PER_PACKAGE_DIRECTORIES)" = "y" ]; then \
 							rm -rf "$(PER_PACKAGE_DIR)/$($(PKG)_NAME)"; \
 							touch "$(@D)/.sstate-reprepare-ppd"; \
 						fi; \
 					fi; \
+				else \
+					if [ "$(SSTATE_TIMING)" = "1" ]; then \
+						SSTATE_T_NOW=$$(date +%s%N); \
+						SSTATE_T_VERIFY=$$(( (SSTATE_T_NOW - SSTATE_T_MARK) / 1000000 )); \
+					fi; \
 				fi; \
 				if [ ! -f "$(@D)/.sstate-hit" ]; then \
 					$(call MESSAGE,"sstate cache miss - rebuilding (hash $${SSTATE_HASH}, log $(SSTATE_HASH_DIR)/$($(PKG)_NAME)-$${SSTATE_HASH}.log)"); \
+				fi; \
+				if [ "$(SSTATE_TIMING)" = "1" ]; then \
+					SSTATE_T_NOW=$$(date +%s%N); \
+					if [ -f "$(@D)/.sstate-hit" ]; then \
+						SSTATE_T_OUTCOME="hit"; \
+					else \
+						SSTATE_T_OUTCOME="miss"; \
+					fi; \
+					printf 'sstate-check\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+						"$($(PKG)_NAME)" "$${SSTATE_HASH}" "$${SSTATE_T_OUTCOME}" \
+						"$${SSTATE_T_HASH}" "$${SSTATE_T_LOCK}" "$${SSTATE_T_VERIFY}" \
+						"$${SSTATE_T_PREPARE}" "$${SSTATE_T_RESTORE}" "$${SSTATE_T_RELOCATE}" \
+						$$(( (SSTATE_T_NOW - SSTATE_T_START) / 1000000 )) \
+						>> "$(SSTATE_TIMING_LOG)" || true; \
 				fi; \
 				flock -u 9 || true; \
 			fi; \
@@ -762,7 +840,19 @@ $(BUILD_DIR)/%/.stamp_target_installed:
 # (host, images, staging, target) have completed
 $(BUILD_DIR)/%/.stamp_installed:
 	$(Q)if [ "$(BR2_SSTATE_CACHE)" = "y" ] && [ -f "$(@D)/.sstate-hit" ]; then \
+		if [ "$(SSTATE_TIMING)" = "1" ]; then \
+			mkdir -p "$$(dirname "$(SSTATE_TIMING_LOG)")"; \
+			SSTATE_T_MARK=$$(date +%s%N); \
+		fi; \
 		$(call sstate-restore-filelists); \
+		if [ "$(SSTATE_TIMING)" = "1" ]; then \
+			SSTATE_T_NOW=$$(date +%s%N); \
+			HASH=$$(cat "$(@D)/.sstate-hash" | tr -d '\012'); \
+			printf 'sstate-filelist\t%s\t%s\t%s\n' \
+				"$($(PKG)_NAME)" "$${HASH}" \
+				$$(( (SSTATE_T_NOW - SSTATE_T_MARK) / 1000000 )) \
+				>> "$(SSTATE_TIMING_LOG)" || true; \
+		fi; \
 		echo ">>> $($(PKG)_NAME)  Skipping install finalize (sstate cache hit)"; \
 	else \
 		$(call pkg_size_after,$(TARGET_DIR)) || exit 1; \
@@ -771,12 +861,36 @@ $(BUILD_DIR)/%/.stamp_installed:
 		$(call pkg_size_after,$(HOST_DIR),-host) || exit 1; \
 		$(call check_bin_arch) || exit 1; \
 		if [ "$(BR2_SSTATE_CACHE)" = "y" ] && [ ! -f "$(@D)/.sstate-excluded" ]; then \
+			if [ "$(SSTATE_TIMING)" = "1" ]; then \
+				mkdir -p "$$(dirname "$(SSTATE_TIMING_LOG)")"; \
+				SSTATE_T_START=$$(date +%s%N); \
+				SSTATE_T_MARK=$$SSTATE_T_START; \
+			fi; \
 			HASH=$$(cat "$(@D)/.sstate-hash"); \
 			mkdir -p "$(SSTATE_DIR)"; \
 			exec 8>"$(SSTATE_DIR)/.lock-$($(PKG)_NAME)-$${HASH}"; \
 			flock -x 8; \
+			if [ "$(SSTATE_TIMING)" = "1" ]; then \
+				SSTATE_T_NOW=$$(date +%s%N); \
+				SSTATE_T_LOCK=$$(( (SSTATE_T_NOW - SSTATE_T_MARK) / 1000000 )); \
+				SSTATE_T_MARK=$$SSTATE_T_NOW; \
+			fi; \
 			( $(call sstate-create-artifacts) ) || { flock -u 8; exit 1; }; \
+			if [ "$(SSTATE_TIMING)" = "1" ]; then \
+				SSTATE_T_NOW=$$(date +%s%N); \
+				SSTATE_T_CAPTURE=$$(( (SSTATE_T_NOW - SSTATE_T_MARK) / 1000000 )); \
+				SSTATE_T_MARK=$$SSTATE_T_NOW; \
+			fi; \
 			$(call sstate-manifest-publish) || { flock -u 8; exit 1; }; \
+			if [ "$(SSTATE_TIMING)" = "1" ]; then \
+				SSTATE_T_NOW=$$(date +%s%N); \
+				SSTATE_T_PUBLISH=$$(( (SSTATE_T_NOW - SSTATE_T_MARK) / 1000000 )); \
+				printf 'sstate-capture\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+					"$($(PKG)_NAME)" "$${HASH}" "$${SSTATE_T_LOCK}" \
+					"$${SSTATE_T_CAPTURE}" "$${SSTATE_T_PUBLISH}" \
+					$$(( (SSTATE_T_NOW - SSTATE_T_START) / 1000000 )) \
+					>> "$(SSTATE_TIMING_LOG)" || true; \
+			fi; \
 			flock -u 8; \
 		fi; \
 	fi

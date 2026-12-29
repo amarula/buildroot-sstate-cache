@@ -374,3 +374,151 @@ files, and the current build's hit, miss and excluded package counts with
 the corresponding package names and hashes. Pass +--summary+ to the
 script together with +--build-dir+ and +--cache-dir+ to print only the
 summary counts.
+
+[[sstate-cache-measurement]]
+===== Measuring and benchmarking sstate-cache
+
+Two opt-in facilities help quantify sstate-cache performance: per-package
+timing emitted by the build, and a benchmark orchestrator that runs a
+reproducible scenario matrix across one or more Buildroot configurations.
+
+[[sstate-cache-timing]]
+====== Per-package timing data
+
+Set +SSTATE_TIMING=1+ when invoking +make+ to instruct sstate-cache to
+record timing data. The build writes tab-separated rows to
++$(BUILD_DIR)/sstate-timing.tsv+ by default; override the location with
++SSTATE_TIMING_LOG=/path/to/timing.tsv+. When +SSTATE_TIMING+ is not
++1+, no timing rows are written and no extra helper is invoked.
+
+The timing log contains three row types:
+
+----
+sstate-check	<pkg>	<hash>	<outcome>	<hash_ms>	<lock_ms>	<verify_ms>	<prepare_ms>	<restore_ms>	<relocate_ms>	<total_ms>
+sstate-capture	<pkg>	<hash>	<lock_ms>	<capture_ms>	<publish_ms>	<total_ms>
+sstate-filelist	<pkg>	<hash>	<ms>
+----
+
++sstate-check+ rows are emitted for every package considered by the cache
++check. Outcomes are +hit+, +miss+, +forced-miss+ or +excluded+.
++sstate-capture+ rows are emitted when a cache miss publishes artifacts.
++sstate-filelist+ rows are emitted when a cache hit reconstructs package
+file lists. Timings are in milliseconds and are only recorded when the
+corresponding phase ran; for example +restore_ms+ is zero on a miss.
+
++sstate-stats.sh+ (and +make sstate-stats+) automatically reads the
++timing log when it is present and aggregates the timing columns. The
+script also supports machine-readable output for scripts and CI:
+
+----
+$ support/scripts/sstate-stats.sh --build-dir output/build \
+    --cache-dir ~/.buildroot-sstate-cache --format json
+$ support/scripts/sstate-stats.sh --build-dir output/build \
+    --cache-dir ~/.buildroot-sstate-cache --format tsv
+----
+
++--format text+ is the default human-readable report. +--format json+
++emits the +sstate-stats-v1+ schema with +cache+, +build+ and +timing+
++objects. +--format tsv+ emits +key<TAB>value+ summary rows followed by
++restored-package+, +missed-package+ and +excluded-package+ rows.
++--summary+ suppresses package lists and package rows in all formats.
++Pass +--timing-log <file>+ to aggregate a timing log from another build.
+
+[[sstate-cache-benchmark]]
+====== Running the benchmark orchestrator
+
++support/scripts/sstate-bench.sh+ runs a controlled benchmark matrix on a
++dedicated work directory and produces JSON, TSV and Markdown reports.
++For example, to measure cache sharing between two similar configurations
++where +pro+ populates the cache and +base+ reuses it:
+
+----
+$ support/scripts/sstate-bench.sh \
+    --variant pro=configs/imx8mn_bsh_smm_s2_pro_defconfig \
+    --variant base=configs/imx8mn_bsh_smm_s2_defconfig \
+    --work-dir /path/on/disk/bench-imx8mn
+----
+
+Variants are processed in the order given. The default scenarios are
++no-sstate,cold,shared,warm+ and have the following meaning:
+
++no-sstate+:: Each variant is built in a fresh output directory with
+sstate-cache disabled. Its duration is the baseline for that variant.
++cold+:: The first variant is built in a fresh output directory with an
+empty sstate cache, populating the cache.
++shared+:: Each subsequent variant is built in a fresh output directory
+using the cache populated by earlier variants. Its hit rate shows how much
+of the variant could reuse shared state.
++warm+:: Every variant is built in a fresh output directory using the
+populated cache, measuring the fully warm build.
++warm-clean+:: After the warm build for a variant, +make clean+ is run in
+the same output directory and the rebuild is timed. Selecting
++warm-clean+ also runs +warm+.
+
+The orchestrator prepares each phase by running +make <defconfig>+ and
+merging a +BR2_SSTATE_CACHE+ configuration fragment outside the Buildroot
+tree. By default, it first runs an untimed +make source+ for each variant
+so that source downloads do not skew the measurements; pass
++--no-prefetch+ to skip this step. Each timed build runs with
++SSTATE_TIMING=1+ and a per-phase timing log and stats JSON file.
+
+Benchmarks refuse to use +/tmp+ or +/dev/shm+ as work, cache, results or
+download directories unless +--allow-tmp+ is given, because build outputs
+can exhaust tmpfs-based storage. Use +--work-dir+ on disk-backed storage.
+The work directory must be new or empty, and +TMPDIR+ is redirected to
++WORK_DIR/tmp+ for the duration of the benchmark. A free-space preflight
+requires 5 GiB by default; adjust it with +--min-free-gb+.
+
+Other useful options:
+
++--cache-dir DIR+:: Use an explicit cache directory. It must be empty when
++cold+ is selected. If +cold+ is not selected but a cache-consuming
+scenario is, the cache must already be populated.
++--results-dir DIR+:: Write reports, logs and per-phase data outside the
+work directory (default: +WORK_DIR/results+).
++--dl-dir DIR+:: Download directory, defaulting to +$BR2_DL_DIR+ or the
+Buildroot +dl/+ directory.
++--jobs N+:: Parallelism for timed builds (default: +nproc+).
++--make-arg ARG+:: Extra argument passed to every make invocation, such as
++BR2_EXTERNAL=/path/to/tree+. May be repeated.
++--repeat N+:: Repeat the full matrix N times. Each repetition uses its own
+cache (+CACHE_DIR-rN+ when N is greater than 1) and phase names are
+suffixed with +-rN+.
++--keep-outputs+:: Keep phase output directories after collecting
+statistics. By default they are removed to save disk space; logs, timing
+and results remain.
++--baseline results.json+:: Include a comparison against a previous
+benchmark result in the generated report.
++--dry-run+:: Validate arguments and print the planned phases without
+creating the work directory or running any build.
+
+The results directory contains +metadata.tsv+, +phases.tsv+, +logs/+,
+per-phase +<phase>.stats.json+, +<phase>.timing.tsv+ and
++<phase>.build-time.log+ files, plus three reports generated by
++support/scripts/sstate-bench-report.py+:
+
++results.json+:: Full machine-readable results using the +sstate-bench-v1+
+schema, including metadata, per-phase statistics and timing, baseline
+savings (+saved_sec+, +saved_pct+, +speedup+) and optional comparison
+data.
++results.tsv+:: One row per phase with durations, savings, hit/miss
+counts and timing aggregates.
++summary.md+:: Human-readable tables of phases, timing and baseline
+comparisons.
+
+The report script can also be run standalone on an existing results
+directory:
+
+----
+$ support/scripts/sstate-bench-report.py \
+    --results-dir results \
+    --phases-tsv results/phases.tsv \
+    --metadata-tsv results/metadata.tsv \
+    --compare previous-results/results.json
+----
+
+The summary report starts with the Buildroot git commit (and a dirty-tree
+flag), date, cache and work directories, scenario list and CPU count.
+Benchmark runs in CI should preserve the results directory as a build
+artifact; the sstate cache directory may be reused between jobs to
+measure cross-job sharing, or kept isolated for reproducible comparisons.

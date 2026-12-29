@@ -24,6 +24,8 @@ HASH_SCRIPT="$TOPDIR/support/scripts/compute-hash.sh"
 CAPTURE_SCRIPT="$TOPDIR/support/scripts/sstate-artifacts.sh"
 RELOCATE_SCRIPT="$TOPDIR/support/scripts/sstate-relocate.sh"
 STATS_SCRIPT="$TOPDIR/support/scripts/sstate-stats.sh"
+BENCH_SCRIPT="$TOPDIR/support/scripts/sstate-bench.sh"
+BENCH_REPORT_SCRIPT="$TOPDIR/support/scripts/sstate-bench-report.py"
 DEFCONFIG="$TOPDIR/configs/sstate-cache-test_defconfig"
 JOBS="${JOBS:-8}"
 
@@ -559,7 +561,221 @@ test_sstate_stats() {
     if printf '%s\n' "$summary" | grep -q '^restored-packages:'; then
         fail "sstate-stats --summary unexpectedly printed package lists"
     fi
-    pass "sstate-stats reports build and cache statistics"
+
+    # Timing aggregates and machine-readable output formats.
+    cat > "$tmp/timing.tsv" <<'EOF'
+sstate-check	hitpkg	h1	hit	10	2	3	4	5	6	30
+sstate-check	misspkg	h2	miss	11	0	0	0	0	0	12
+sstate-check	exclpkg		excluded	0	0	0	0	0	0	1
+sstate-check	forcepkg	h3	forced-miss	9	0	0	0	0	0	10
+sstate-capture	misspkg	h2	1	20	2	25
+sstate-filelist	hitpkg	h1	7
+EOF
+    out=$("$STATS_SCRIPT" --build-dir "$tmp/build" --cache-dir "$tmp/cache" \
+        --timing-log "$tmp/timing.tsv")
+    assert_eq "$(printf '%s\n' "$out" | sed -n 's/^timing-check-count: //p')" "4" \
+        "sstate-stats did not report timing check count"
+    assert_eq "$(printf '%s\n' "$out" | sed -n 's/^timing-check-total-ms: //p')" "53" \
+        "sstate-stats did not aggregate check total time"
+    assert_eq "$(printf '%s\n' "$out" | sed -n 's/^timing-check-hash-ms: //p')" "30" \
+        "sstate-stats did not aggregate check hash time"
+    assert_eq "$(printf '%s\n' "$out" | sed -n 's/^timing-capture-total-ms: //p')" "25" \
+        "sstate-stats did not aggregate capture time"
+    assert_eq "$(printf '%s\n' "$out" | sed -n 's/^timing-filelist-ms: //p')" "7" \
+        "sstate-stats did not aggregate file-list time"
+
+    local json tsv
+    json=$("$STATS_SCRIPT" --build-dir "$tmp/build" --cache-dir "$tmp/cache" \
+        --timing-log "$tmp/timing.tsv" --format json)
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$json" <<'PY'
+import json
+import sys
+d = json.loads(sys.argv[1])
+assert d["schema"] == "sstate-stats-v1"
+assert d["cache"]["manifests"] == 1
+assert d["cache"]["artifacts"] == 1
+assert d["cache"]["hash_files"] == 1
+assert d["build"]["packages"] == 3
+assert d["build"]["hits"] == 1
+assert d["build"]["misses"] == 1
+assert d["build"]["excluded"] == 1
+assert d["build"]["restored_packages"] == [{"name": "hitpkg", "hash": "h1"}]
+assert d["build"]["missed_packages"] == [{"name": "misspkg", "hash": "h2"}]
+assert d["build"]["excluded_packages"] == [{"name": "exclpkg", "hash": ""}]
+t = d["timing"]
+assert t["present"] is True
+assert t["check"]["count"] == 4
+assert t["check"]["hash_ms"] == 30
+assert t["check"]["total_ms"] == 53
+assert t["check"]["hits"] == 1
+assert t["check"]["misses"] == 1
+assert t["check"]["forced_misses"] == 1
+assert t["check"]["excluded"] == 1
+assert t["capture"]["count"] == 1
+assert t["capture"]["total_ms"] == 25
+assert t["filelist"]["count"] == 1
+assert t["filelist"]["ms"] == 7
+PY
+    else
+        printf '%s\n' "$json" | grep -q '"schema": "sstate-stats-v1"' \
+            || fail "sstate-stats JSON output is missing schema"
+    fi
+
+    tsv=$("$STATS_SCRIPT" --build-dir "$tmp/build" --cache-dir "$tmp/cache" \
+        --timing-log "$tmp/timing.tsv" --format tsv)
+    assert_eq "$(printf '%s\n' "$tsv" | awk -F'\t' '$1 == "hits" { print $2 }')" "1" \
+        "sstate-stats TSV did not report hit count"
+    assert_eq "$(printf '%s\n' "$tsv" | awk -F'\t' '$1 == "timing-check-total-ms" { print $2 }')" "53" \
+        "sstate-stats TSV did not report timing total"
+    printf '%s\n' "$tsv" | grep -qx $'restored-package\thitpkg\th1' \
+        || fail "sstate-stats TSV did not list restored package"
+    summary=$("$STATS_SCRIPT" --build-dir "$tmp/build" --cache-dir "$tmp/cache" \
+        --format tsv --summary)
+    if printf '%s\n' "$summary" | grep -q '^restored-package'; then
+        fail "sstate-stats TSV --summary unexpectedly printed package rows"
+    fi
+    pass "sstate-stats reports text/JSON/TSV statistics and timing aggregates"
+}
+
+test_sstate_bench() {
+    echo "== sstate-bench dry-run and report tests"
+    local tmp="$WORK/sstate-bench"
+    mkdir -p "$tmp"
+    local work="$tmp/work"
+
+    local dry
+    dry=$("$BENCH_SCRIPT" \
+        --variant base=sstate-cache-test_defconfig \
+        --variant pro=sstate-cache-test_defconfig \
+        --work-dir "$work" \
+        --scenarios no-sstate,cold,shared,warm,warm-clean \
+        --allow-tmp --dry-run)
+    if [ -e "$work" ]; then
+        fail "sstate-bench --dry-run created the work directory"
+    fi
+    printf '%s\n' "$dry" | grep -q 'phase no-sstate-base:' \
+        || fail "sstate-bench dry-run did not plan no-sstate baseline"
+    printf '%s\n' "$dry" | grep -q 'phase cold-base:' \
+        || fail "sstate-bench dry-run did not plan cold phase for first variant"
+    printf '%s\n' "$dry" | grep -q 'phase shared-pro:' \
+        || fail "sstate-bench dry-run did not plan shared phase for second variant"
+    printf '%s\n' "$dry" | grep -q 'phase warm-base:' \
+        || fail "sstate-bench dry-run did not plan warm phase"
+    printf '%s\n' "$dry" | grep -q 'phase warm-clean-base:' \
+        || fail "sstate-bench dry-run did not plan warm-clean phase"
+    pass "sstate-bench dry-run prints the complete scenario plan without touching disk"
+
+    if "$BENCH_SCRIPT" --variant base=sstate-cache-test_defconfig \
+        --work-dir /tmp/sstate-bench-test --dry-run >/dev/null 2>&1; then
+        fail "sstate-bench accepted a work directory under /tmp"
+    fi
+    if "$BENCH_SCRIPT" --variant base=sstate-cache-test_defconfig \
+        --work-dir "$work" --allow-tmp --scenarios warm --dry-run >/dev/null 2>&1; then
+        fail "sstate-bench accepted an empty cache for a warm-only run"
+    fi
+    pass "sstate-bench rejects tmpfs work dirs and unpopulated warm caches"
+
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "SKIP: python3 not available for report tests"
+        return 0
+    fi
+
+    # Build a small synthetic result set through sstate-stats.sh, then feed it
+    # to sstate-bench-report.py in normal and comparison modes.
+    local results="$tmp/results"
+    local build="$tmp/build" cache="$tmp/cache"
+    mkdir -p "$results" "$build/warmpkg-1.0" "$cache/hashes"
+    printf 'warmpkg\n' > "$build/warmpkg-1.0/.sstate-pkgname"
+    printf 'abc123\n' > "$build/warmpkg-1.0/.sstate-hash"
+    : > "$build/warmpkg-1.0/.sstate-hit"
+    : > "$cache/warmpkg-abc123.manifest"
+    : > "$cache/warmpkg-abc123-target.tar.gz"
+    : > "$cache/hashes/warmpkg-abc123.hash"
+    cat > "$tmp/timing.tsv" <<'EOF'
+sstate-check	warmpkg	abc123	hit	10	1	2	3	40	50	106
+sstate-filelist	warmpkg	abc123	4
+EOF
+    "$STATS_SCRIPT" --build-dir "$build" --cache-dir "$cache" \
+        --timing-log "$tmp/timing.tsv" --format json \
+        > "$tmp/warm.stats.json"
+    mkdir -p "$tmp/nostate-build" "$tmp/nostate-cache"
+    "$STATS_SCRIPT" --build-dir "$tmp/nostate-build" \
+        --cache-dir "$tmp/nostate-cache" --format json \
+        > "$tmp/no-sstate.stats.json"
+
+    cat > "$results/metadata.tsv" <<'EOF'
+date	2026-01-01T00:00:00+00:00
+git_commit	deadbeef
+work_dir	/tmp/unused-work
+results_dir	/tmp/unused-results
+nproc	8
+jobs	8
+scenarios	no-sstate,warm
+repeat	1
+EOF
+    printf 'phase\tvariant\tmode\trepeat\tdefconfig\toutput\tcache\tstart_epoch\tend_epoch\tduration_sec\trc\tstats_json\ttiming_tsv\tbuild_time_log\tlog\n' \
+        > "$results/phases.tsv"
+    printf 'no-sstate-base\tbase\tno-sstate\t1\tbase_defconfig\t%s\t%s\t0\t100\t100.000\t0\t%s\t\t\t%s\n' \
+        "$tmp/nostate-build" "$tmp/nostate-cache" \
+        "$tmp/no-sstate.stats.json" "$tmp/no-sstate.log" \
+        >> "$results/phases.tsv"
+    printf 'warm-base\tbase\twarm\t1\tbase_defconfig\t%s\t%s\t0\t25\t25.000\t0\t%s\t%s\t\t%s\n' \
+        "$build" "$cache" "$tmp/warm.stats.json" "$tmp/timing.tsv" \
+        "$tmp/warm.log" >> "$results/phases.tsv"
+
+    python3 "$BENCH_REPORT_SCRIPT" \
+        --results-dir "$results" \
+        --phases-tsv "$results/phases.tsv" \
+        --metadata-tsv "$results/metadata.tsv"
+    python3 - "$results/results.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as handle:
+    d = json.load(handle)
+assert d["schema"] == "sstate-bench-v1"
+assert d["metadata"]["git_commit"] == "deadbeef"
+phases = {p["phase"]: p for p in d["phases"]}
+warm = phases["warm-base"]
+assert warm["duration_sec"] == 25.0
+assert warm["stats"]["build"]["hits"] == 1
+assert warm["timing"]["check_total_ms"] == 106
+assert warm["timing"]["check_restore_ms"] == 40
+assert warm["timing"]["check_relocate_ms"] == 50
+assert warm["timing"]["filelist_ms"] == 4
+assert abs(warm["savings"]["saved_sec"] - 75.0) < 0.001
+assert abs(warm["savings"]["saved_pct"] - 75.0) < 0.001
+assert abs(warm["savings"]["speedup"] - 4.0) < 0.001
+PY
+    grep -q $'^warm-base\tbase\twarm\t25.000\t0\t100.000\t75.000\t75.00\t4.00\t1' \
+        "$results/results.tsv" \
+        || fail "sstate-bench-report.py TSV savings row mismatch"
+    grep -q '| warm-base | base | warm | 25.000 | 75.000s (75.0%, 4.00x)' \
+        "$results/summary.md" \
+        || fail "sstate-bench-report.py Markdown summary missing savings"
+    pass "sstate-bench-report.py generates JSON, TSV and Markdown reports"
+
+    local compare="$tmp/compare"
+    mkdir -p "$compare"
+    python3 "$BENCH_REPORT_SCRIPT" \
+        --results-dir "$compare" \
+        --phases-tsv "$results/phases.tsv" \
+        --metadata-tsv "$results/metadata.tsv" \
+        --compare "$results/results.json"
+    python3 - "$compare/results.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as handle:
+    d = json.load(handle)
+comp = {c["phase"]: c for c in d["comparison"]}
+assert "warm-base" in comp
+assert abs(comp["warm-base"]["delta_sec"]) < 0.001
+assert comp["warm-base"]["hits_delta"] == 0
+assert comp["warm-base"]["timing_delta_ms"]["check_total_ms"] == 0
+PY
+    grep -q '## Comparison with baseline' "$compare/summary.md" \
+        || fail "sstate-bench-report.py comparison section missing"
+    pass "sstate-bench-report.py compares against a baseline results.json"
 }
 
 test_manifest() {
@@ -895,7 +1111,16 @@ test_smoke() {
     local out2="$tmp/cfg2"
 
     echo "-- cold build"
-    build_config "$out" "$tmp/cold.log"
+    local timing_log="$out/build/sstate-timing.tsv"
+    SSTATE_TIMING=1 SSTATE_TIMING_LOG="$timing_log" \
+        build_config "$out" "$tmp/cold.log"
+    [ -s "$timing_log" ] || fail "SSTATE_TIMING=1 did not create timing log"
+    awk -F'\t' '$1 == "sstate-check" && $4 == "miss" { n++ } END { exit !(n > 0) }' \
+        "$timing_log" || fail "cold timing log did not record check misses"
+    awk -F'\t' '$1 == "sstate-check" && $4 == "hit" { n++ } END { exit !(n == 0) }' \
+        "$timing_log" || fail "cold timing log unexpectedly recorded check hits"
+    awk -F'\t' '$1 == "sstate-capture" { n++ } END { exit !(n > 0) }' \
+        "$timing_log" || fail "cold timing log did not record capture phases"
     local n_manifests
     n_manifests=$(verify_cache_manifests "$CACHE")
     echo "   manifests: $n_manifests"
@@ -912,7 +1137,15 @@ test_smoke() {
     echo "-- warm rebuild after make clean"
     make -s -C "$TOPDIR" O="$out" clean > "$tmp/clean.log" 2>&1
     BR2_SSTATE_CACHE_DIR="$CACHE" make -C "$TOPDIR" O="$out" -j"$JOBS" \
+        SSTATE_TIMING=1 SSTATE_TIMING_LOG="$timing_log" \
         > "$tmp/warm.log" 2>&1
+    [ -s "$timing_log" ] || fail "warm build did not create timing log"
+    awk -F'\t' '$1 == "sstate-check" && $4 == "hit" { n++ } END { exit !(n > 0) }' \
+        "$timing_log" || fail "warm timing log did not record check hits"
+    awk -F'\t' '$1 == "sstate-filelist" { n++ } END { exit !(n > 0) }' \
+        "$timing_log" || fail "warm timing log did not record file-list restores"
+    awk -F'\t' '$1 == "sstate-capture" { n++ } END { exit !(n == 0) }' \
+        "$timing_log" || fail "warm timing log unexpectedly recorded captures"
     snapshot_hashes "$out" "$tmp/hashes-warm.txt"
     diff -u "$tmp/hashes-cold.txt" "$tmp/hashes-warm.txt" \
         || fail "package hashes changed between cold and warm builds"
@@ -940,7 +1173,13 @@ test_smoke() {
         || fail "sstate-stats did not report cache directory statistics"
     grep -q '^  busybox ' "$tmp/stats.log" \
         || fail "sstate-stats did not list restored busybox package"
-    pass "sstate-stats reports cache and restored package statistics"
+    local stats_timing
+    stats_timing=$(sed -n 's/^timing-check-total-ms: //p' "$tmp/stats.log")
+    [ -n "$stats_timing" ] && [ "$stats_timing" -gt 0 ] \
+        || fail "sstate-stats did not report timing aggregates from build log"
+    grep -q '^timing-check-count: [1-9]' "$tmp/stats.log" \
+        || fail "sstate-stats did not report timing check count from build log"
+    pass "sstate-stats reports cache, restored package and timing statistics"
 
     echo "-- second output directory with the same cache"
     # Move the origin output directory away so that stale absolute paths would
@@ -1650,6 +1889,7 @@ main() {
             test_host_env_hash
             test_docker_run_cache_mount
             test_sstate_stats
+            test_sstate_bench
             test_manifest
             run_relocation_tests
             test_capture
@@ -1669,6 +1909,7 @@ main() {
             test_host_env_hash
             test_docker_run_cache_mount
             test_sstate_stats
+            test_sstate_bench
             test_manifest
             run_relocation_tests
             test_capture

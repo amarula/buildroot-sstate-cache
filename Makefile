@@ -513,11 +513,14 @@ export BINARIES_DIR
 SSTATE_DIR ?= $(or $(call qstrip,$(BR2_SSTATE_CACHE_DIR)),$(HOME)/.buildroot-sstate-cache)
 SSTATE_HASH_DIR ?= $(SSTATE_DIR)/hashes
 SSTATE_STATE_DIR ?= $(BUILD_DIR)/.sstate-hashes
+# Opt-in timing data for sstate operations (used by the benchmark framework).
+SSTATE_TIMING_LOG ?= $(BUILD_DIR)/sstate-timing.tsv
 
+export BASE_DIR
 export SSTATE_DIR
 export SSTATE_HASH_DIR
 export SSTATE_STATE_DIR
-export BASE_DIR
+export SSTATE_TIMING SSTATE_TIMING_LOG
 
 ################################################################################
 #
@@ -1175,7 +1178,8 @@ sstate-stats:
 	$(Q)$(TOPDIR)/support/scripts/sstate-stats.sh \
 		--build-dir "$(BUILD_DIR)" \
 		--cache-dir "$(SSTATE_DIR)" \
-		--hash-dir "$(SSTATE_HASH_DIR)"
+		--hash-dir "$(SSTATE_HASH_DIR)" \
+		--timing-log "$(SSTATE_TIMING_LOG)"
 
 .PHONY: distclean
 distclean: clean
