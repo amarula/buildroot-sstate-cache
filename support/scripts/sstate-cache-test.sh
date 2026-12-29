@@ -26,6 +26,8 @@ RELOCATE_SCRIPT="$TOPDIR/support/scripts/sstate-relocate.sh"
 STATS_SCRIPT="$TOPDIR/support/scripts/sstate-stats.sh"
 BENCH_SCRIPT="$TOPDIR/support/scripts/sstate-bench.sh"
 BENCH_REPORT_SCRIPT="$TOPDIR/support/scripts/sstate-bench-report.py"
+BENCH_PREFLIGHT_SCRIPT="$TOPDIR/support/scripts/sstate-bench-preflight.py"
+BENCH_SUITE_SCRIPT="$TOPDIR/support/scripts/sstate-bench-suite.py"
 DEFCONFIG="$TOPDIR/configs/sstate-cache-test_defconfig"
 JOBS="${JOBS:-8}"
 
@@ -799,6 +801,166 @@ PY
     grep -q '## Comparison with baseline' "$compare/summary.md" \
         || fail "sstate-bench-report.py comparison section missing"
     pass "sstate-bench-report.py compares against a baseline results.json"
+}
+
+test_sstate_bench_suite() {
+    echo "== sstate-bench-suite integrated selection/report tests"
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "SKIP: python3 not available for suite tests"
+        return 0
+    fi
+    local tmp="$WORK/sstate-suite"
+    mkdir -p "$tmp"
+
+    # Auto-selection preflight on two identical configs; --dry-run must not
+    # execute any build.
+    "$BENCH_SUITE_SCRIPT" \
+        --board a=sstate-cache-test_defconfig \
+        --board b=sstate-cache-test_defconfig \
+        --work-dir "$tmp/dry" \
+        --allow-tmp --dry-run > "$tmp/dry.log" 2>&1 \
+        || fail "sstate-bench-suite dry-run failed"
+    grep -q 'group-1: a -> b' "$tmp/dry.log" \
+        || fail "sstate-bench-suite auto-selection did not select the pair"
+    [ -f "$tmp/dry/results/preflight.json" ] \
+        || fail "sstate-bench-suite did not save preflight report"
+    [ -f "$tmp/dry/results/selection.json" ] \
+        || fail "sstate-bench-suite did not save selection report"
+    pass "sstate-bench-suite auto-selects high-sharing boards and plans without building"
+
+    # Explicit groups with reusable preflight report.
+    "$BENCH_SUITE_SCRIPT" \
+        --preflight-json "$tmp/dry/results/preflight.json" \
+        --group custom=a,b \
+        --work-dir "$tmp/custom" \
+        --allow-tmp --dry-run > "$tmp/custom.log" 2>&1 \
+        || fail "sstate-bench-suite explicit-group dry-run failed"
+    grep -q 'custom: a -> b' "$tmp/custom.log" \
+        || fail "sstate-bench-suite did not honor explicit group"
+    python3 - "$tmp/custom/results/selection.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as handle:
+    d = json.load(handle)
+assert d["mode"] == "explicit"
+assert len(d["groups"]) == 1
+assert d["groups"][0]["name"] == "custom"
+assert d["groups"][0]["variants"] == ["a", "b"]
+assert d["groups"][0]["predicted"][1]["predicted_hits"] == \
+    d["groups"][0]["predicted"][1]["packages"]
+PY
+    pass "sstate-bench-suite supports explicit groups and preflight reuse"
+
+    # Inject synthetic benchmark results and let the suite combine them.
+    local results="$tmp/dry/results"
+    local group_results="$results/groups/group-1"
+    mkdir -p "$group_results"
+    python3 - "$group_results/results.json" <<'PY'
+import json
+import sys
+
+def phase(name, variant, mode, duration, hits, misses,
+          restored, missed, baseline, saved, pct, speedup):
+    return {
+        "phase": name,
+        "variant": variant,
+        "mode": mode,
+        "duration_sec": duration,
+        "rc": 0,
+        "stats": {
+            "cache": {
+                "dir": "/cache",
+                "manifests": 2 if hits else 0,
+                "artifacts": 0,
+                "size_human": "0",
+                "size_kb": 0,
+                "hash_files": 0,
+            },
+            "build": {
+                "dir": "/build",
+                "packages": 2,
+                "hits": hits,
+                "misses": misses,
+                "excluded": 0,
+                "restored_packages": restored,
+                "missed_packages": missed,
+                "excluded_packages": [],
+            },
+        },
+        "timing": {
+            "check_total_ms": 12 if mode != "no-sstate" else 0,
+            "check_restore_ms": 3 if mode != "no-sstate" else 0,
+            "check_relocate_ms": 2 if mode != "no-sstate" else 0,
+            "capture_total_ms": 0,
+            "filelist_ms": 1 if mode == "shared" else 0,
+        },
+        "savings": {
+            "baseline_sec": baseline,
+            "saved_sec": saved,
+            "saved_pct": pct,
+            "speedup": speedup,
+        },
+        "logs": {},
+    }
+
+p1 = {"name": "pkg1", "hash": "h1"}
+p2 = {"name": "pkg2", "hash": "h2"}
+report = {
+    "schema": "sstate-bench-v1",
+    "metadata": {"git_commit": "deadbeef"},
+    "phases": [
+        phase("no-sstate-a", "a", "no-sstate", 100.0, 0, 0,
+              [], [], None, None, None, None),
+        phase("no-sstate-b", "b", "no-sstate", 110.0, 0, 0,
+              [], [], None, None, None, None),
+        phase("cold-a", "a", "cold", 80.0, 0, 2,
+              [], [p1, p2], 100.0, 20.0, 20.0, 1.25),
+        phase("shared-b", "b", "shared", 30.0, 2, 0,
+              [p1, p2], [], 110.0, 80.0, 72.7272727, 3.6666667),
+    ],
+}
+with open(sys.argv[1], "w") as handle:
+    json.dump(report, handle, indent=2)
+PY
+
+    "$BENCH_SUITE_SCRIPT" \
+        --preflight-json "$results/preflight.json" \
+        --work-dir "$tmp/combine-work" \
+        --results-dir "$results" \
+        --allow-tmp > "$tmp/combine.log" 2>&1 \
+        || fail "sstate-bench-suite combine failed: $(tail -5 "$tmp/combine.log")"
+    for f in suite-results.json suite-matrix.tsv suite-chain.tsv \
+             suite-packages.tsv suite-summary.md; do
+        [ -s "$results/$f" ] || fail "sstate-bench-suite did not create $f"
+    done
+    python3 - "$results/suite-results.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as handle:
+    d = json.load(handle)
+assert d["schema"] == "sstate-bench-suite-v1"
+assert len(d["groups"]) == 1
+chain = d["groups"][0]["chain"]
+assert chain["baseline_total_sec"] == 210.0
+assert chain["chain_total_sec"] == 110.0
+assert abs(chain["saved_sec"] - 100.0) < 0.001
+assert abs(chain["saved_pct"] - 47.619) < 0.01
+assert chain["hits"] == 2 and chain["misses"] == 2
+assert chain["shared_phase_hits"] == 2
+assert chain["shared_phase_misses"] == 0
+assert abs(chain["shared_phase_hit_pct"] - 100.0) < 0.001
+PY
+    grep -q $'^group-1\tno-sstate-a\ta\tno-sstate' \
+        "$results/suite-matrix.tsv" \
+        || fail "sstate-bench-suite matrix TSV missing group row"
+    grep -q $'^group-1\ta,b\t210.000\t110.000\t100.000' \
+        "$results/suite-chain.tsv" \
+        || fail "sstate-bench-suite chain TSV missing computed totals"
+    [ "$(wc -l < "$results/suite-packages.tsv")" -eq 5 ] \
+        || fail "sstate-bench-suite package matrix row count mismatch"
+    grep -q 'Chain incremental summary' "$results/suite-summary.md" \
+        || fail "sstate-bench-suite summary missing chain summary"
+    pass "sstate-bench-suite combines group results into suite statistics"
 }
 
 test_manifest() {
@@ -1913,6 +2075,7 @@ main() {
             test_docker_run_cache_mount
             test_sstate_stats
             test_sstate_bench
+            test_sstate_bench_suite
             test_manifest
             run_relocation_tests
             test_capture
@@ -1933,6 +2096,7 @@ main() {
             test_docker_run_cache_mount
             test_sstate_stats
             test_sstate_bench
+            test_sstate_bench_suite
             test_manifest
             run_relocation_tests
             test_capture

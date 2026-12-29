@@ -525,3 +525,88 @@ flag), date, cache and work directories, scenario list and CPU count.
 Benchmark runs in CI should preserve the results directory as a build
 artifact; the sstate cache directory may be reused between jobs to
 measure cross-job sharing, or kept isolated for reproducible comparisons.
+
+[[sstate-cache-suite]]
+====== Selecting and benchmarking board combinations automatically
+
++support/scripts/sstate-bench-suite.py+ is the integrated entry point for
+running cross-board cache-sharing experiments. It accepts a pool of
+candidate boards, runs a preflight overlap analysis, selects high-sharing
+combinations, runs each combination through +sstate-bench.sh+, and
+combines all group results into one suite-level report.
+
+Start by listing candidate boards with +--board NAME=DEFCONFIG+ and run a
+dry-run first:
+
+----
+$ support/scripts/sstate-bench-suite.py \
+    --board bsh_pro=configs/imx8mn_bsh_smm_s2_pro_defconfig \
+    --board bsh_base=configs/imx8mn_bsh_smm_s2_defconfig \
+    --board rpi4=configs/raspberrypi4_64_defconfig \
+    --board cm4=configs/raspberrypicm4io_64_defconfig \
+    --work-dir /data/bench/suite \
+    --dry-run
+----
+
+The preflight step materializes each defconfig in a scratch output
+directory without building packages, reads +make show-info+ package
+metadata, and predicts shared package signatures using the same targeted
+configuration rules as +compute-hash.sh+. It reports global configuration
+differences (for example toolchain or CPU target settings),
+package-local configuration differences, source
+or version differences, new packages and dependency effects.
+
+In the default +--selection auto+ mode, the suite builds a similarity graph
+of candidate boards using predicted target hit percentages, forms
+connected groups, and orders each group greedily to maximize incremental
+cache hits. Configure the selection with +--min-hit-pct+ (default 10) and
++--max-group-size+ (default 4). Boards whose global build configuration
+differs (such as toolchain or CPU target settings) naturally fall outside
+the threshold and can be inspected in +preflight.json+. Global patch
+directory paths are not hashed globally; only patch files applicable to a
+package are hashed, so board-specific global patch directory paths do not
+invalidate unrelated packages.
+
+To force specific combinations, use +--group NAME=v1,v2[,v3]+ one or more
+times. Explicit groups can also be used to measure diagnostic cases that
+are expected to share little or nothing:
+
+----
+$ support/scripts/sstate-bench-suite.py \
+    --preflight-json results/preflight.json \
+    --group imx8m=evk8mn,evk8mm,evk8mp \
+    --work-dir /data/bench/evk-suite
+----
+
+The suite forwards benchmark options to each group invocation:
++--scenarios+, +--jobs+, +--dl-dir+, +--make-arg+, +--repeat+,
++--keep-outputs+, +--no-prefetch+, +--min-free-gb+, +--allow-tmp+ and
++--baseline+. Use +--preflight-json FILE+ to reuse an earlier preflight
+analysis instead of regenerating configs. Completed groups have a
++results.json+ and are skipped on a later run; use +--force+ to clean and
+rerun group outputs. +--dry-run+ performs preflight and selection, writes
++selection.json+, and prints the group commands without building.
+
+The suite results directory contains:
+
++preflight.json+:: Complete predicted package signatures, global config
+differences, ordered predictions and pairwise similarity data.
++selection.json+:: Selected groups, mode, thresholds and predicted
+hit/miss counts.
++groups/<group>/+:: Per-group results from +sstate-bench.sh+.
++suite-results.json+:: Machine-readable suite report
+(+sstate-bench-suite-v1+) with per-phase summaries and chain aggregates.
++suite-matrix.tsv+:: One row per group/phase with duration, savings,
++hit/miss counts and timing aggregates.
++suite-chain.tsv+:: Per-group incremental chain summary comparing the sum
++of no-sstate baselines with the cold/shared chain.
++suite-packages.tsv+:: Per-phase package-level restored, missed and
++excluded records with hashes.
++suite-summary.md+:: Human-readable summary of selected combinations,
++predicted sharing, actual phase results and chain savings.
+
+For a chain, the incremental chain summary compares the total no-sstate
+baseline duration of the chain variants against the combined duration of
+the +cold+ and +shared+ phases, and reports chain-wide and shared-phase
+hit ratios. This makes the cost of adding another board to an existing
+cache directly visible.
