@@ -115,6 +115,12 @@ define $(2)_HELP_CMDS
 endef
 endif
 
+# Kconfig files and fragment files affect package output; expose them to the
+# sstate-cache signature.
+$(2)_SSTATE_EXTRA_FILES += \
+	$$($(2)_KCONFIG_FILE) \
+	$$($(2)_KCONFIG_FRAGMENT_FILES)
+
 # Call the generic package infrastructure to generate the necessary
 # make targets.
 # Note: this must be done _before_ attempting to use $$($(2)_DIR) in a
