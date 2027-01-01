@@ -3,6 +3,9 @@
 #
 # Subcommands:
 #   restore --tarball --dest       Extract cached artifact to destination
+#   restore --manifest --dir --package --hash --host-dir --staging-dir \
+#       --target-dir --binaries-dir [--ppd] [--images-lock <file>]
+#                                  Restore all phases of a package manifest
 #   capture --file-list --output --dest  File-list-based tarball creation
 #   filelist --tarball --package --output
 #                                  Reconstruct a pkg_size file list from a tarball
@@ -14,6 +17,10 @@
 #
 # Usage:
 #   sstate-artifacts.sh restore --tarball <file> --dest <dir>
+#   sstate-artifacts.sh restore --manifest <file> --dir <dir> --package <name> \
+#       --hash <hash> --host-dir <dir> --staging-dir <dir> \
+#       --target-dir <dir> --binaries-dir <dir> [--ppd] \
+#       [--images-lock <file>]
 #   sstate-artifacts.sh capture --file-list <file> --output <file> --dest <dir>
 #   sstate-artifacts.sh manifest-publish --dir <dir> --package <name> \
 #       --hash <hash> --phases "<phase> ..." --base-dir <dir> --host-dir <dir> \
@@ -47,6 +54,82 @@ sstate_restore() {
         rm -f "$tarball"
         return 1
     fi
+}
+
+sstate_restore_location() {
+    local loc="$1" host_dir="$2" staging_dir="$3" target_dir="$4" binaries_dir="$5"
+    case "$loc" in
+        host)     printf '%s\n' "$host_dir" ;;
+        staging)  printf '%s\n' "$staging_dir" ;;
+        target)   printf '%s\n' "$target_dir" ;;
+        images)   printf '%s\n' "$binaries_dir" ;;
+        *)        return 1 ;;
+    esac
+}
+
+sstate_restore_package() {
+    local manifest="$1" pkg="$2" hash="$3" dir="$4"
+    local host_dir="$5" staging_dir="$6" target_dir="$7" binaries_dir="$8"
+    local ppd="$9" images_lock="${10}"
+
+    if [ ! -f "$manifest" ]; then
+        echo "ERROR: sstate manifest not found: $manifest" >&2
+        return 1
+    fi
+
+    local tag loc sha size file dest
+    if [ "$ppd" = "1" ]; then
+        # Staging is nested inside host under PPD, so restore host first.
+        for loc in host staging target images; do
+            while read -r tag loc_m sha size file; do
+                [ "$tag" = "phase" ] || continue
+                [ "$loc_m" = "$loc" ] || continue
+                dest=$(sstate_restore_location "$loc" "$host_dir" "$staging_dir" \
+                    "$target_dir" "$binaries_dir") || return 1
+                if [ "$loc" = "images" ] && [ -n "$images_lock" ]; then
+                    ( exec 7>"$images_lock"; flock -x 7; \
+                      sstate_restore "$dir/$file" "$dest" ) || return 1
+                elif ! sstate_restore "$dir/$file" "$dest"; then
+                    return 1
+                fi
+            done < "$manifest"
+        done
+    else
+        local -a pids=()
+        while read -r tag loc sha size file; do
+            [ "$tag" = "phase" ] || continue
+            case "$loc" in
+                host|staging|target|images) ;;
+                *) echo "WARNING: unknown sstate location '$loc'" >&2; return 1 ;;
+            esac
+            dest=$(sstate_restore_location "$loc" "$host_dir" "$staging_dir" \
+                "$target_dir" "$binaries_dir") || return 1
+            if [ "$loc" = "images" ] && [ -n "$images_lock" ]; then
+                ( exec 7>"$images_lock"; flock -x 7; \
+                  sstate_restore "$dir/$file" "$dest" ) &
+            else
+                sstate_restore "$dir/$file" "$dest" &
+            fi
+            pids+=($!)
+        done < "$manifest"
+        local pid failed=0
+        for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
+        done
+        [ "$failed" -eq 0 ] || return 1
+    fi
+
+    while read -r tag loc rest; do
+        [ "$tag" = "deleted" ] || continue
+        case "$rest" in
+            ""|/*|*..*) continue ;;
+        esac
+        dest=$(sstate_restore_location "$loc" "$host_dir" "$staging_dir" \
+            "$target_dir" "$binaries_dir") || continue
+        [ -n "$dest" ] || continue
+        rm -f -- "$dest/$rest"
+    done < "$manifest"
+    return 0
 }
 
 sstate_filelist() {
@@ -221,16 +304,49 @@ case "$CMD" in
 restore)
     TARBALL=""
     DEST=""
+    MANIFEST=""
+    DIR=""
+    PACKAGE=""
+    HASH=""
+    HOST_DIR=""
+    STAGING_DIR=""
+    TARGET_DIR=""
+    BINARIES_DIR=""
+    PPD=0
+    IMAGES_LOCK=""
     while [ $# -gt 0 ]; do
         case "$1" in
-            --tarball) TARBALL="$2"; shift 2 ;;
-            --dest)    DEST="$2"; shift 2 ;;
+            --tarball)      TARBALL="$2"; shift 2 ;;
+            --dest)         DEST="$2"; shift 2 ;;
+            --manifest)     MANIFEST="$2"; shift 2 ;;
+            --dir)          DIR="$2"; shift 2 ;;
+            --package)      PACKAGE="$2"; shift 2 ;;
+            --hash)         HASH="$2"; shift 2 ;;
+            --host-dir)     HOST_DIR="$2"; shift 2 ;;
+            --staging-dir)  STAGING_DIR="$2"; shift 2 ;;
+            --target-dir)   TARGET_DIR="$2"; shift 2 ;;
+            --binaries-dir) BINARIES_DIR="$2"; shift 2 ;;
+            --images-lock)  IMAGES_LOCK="$2"; shift 2 ;;
+            --ppd)          PPD=1; shift ;;
             *) echo "ERROR: unknown restore arg: $1" >&2; exit 1 ;;
         esac
     done
-    [ -z "$TARBALL" ] && { echo "ERROR: --tarball required" >&2; exit 1; }
-    [ -z "$DEST" ] && { echo "ERROR: --dest required" >&2; exit 1; }
-    sstate_restore "$TARBALL" "$DEST"
+    if [ -n "$MANIFEST" ]; then
+        [ -z "$DIR" ] && { echo "ERROR: --dir required" >&2; exit 1; }
+        [ -z "$PACKAGE" ] && { echo "ERROR: --package required" >&2; exit 1; }
+        [ -z "$HASH" ] && { echo "ERROR: --hash required" >&2; exit 1; }
+        [ -z "$HOST_DIR" ] && { echo "ERROR: --host-dir required" >&2; exit 1; }
+        [ -z "$STAGING_DIR" ] && { echo "ERROR: --staging-dir required" >&2; exit 1; }
+        [ -z "$TARGET_DIR" ] && { echo "ERROR: --target-dir required" >&2; exit 1; }
+        [ -z "$BINARIES_DIR" ] && { echo "ERROR: --binaries-dir required" >&2; exit 1; }
+        sstate_restore_package "$MANIFEST" "$PACKAGE" "$HASH" "$DIR" \
+            "$HOST_DIR" "$STAGING_DIR" "$TARGET_DIR" "$BINARIES_DIR" \
+            "$PPD" "$IMAGES_LOCK"
+    else
+        [ -z "$TARBALL" ] && { echo "ERROR: --tarball required" >&2; exit 1; }
+        [ -z "$DEST" ] && { echo "ERROR: --dest required" >&2; exit 1; }
+        sstate_restore "$TARBALL" "$DEST"
+    fi
     ;;
 
 capture)
