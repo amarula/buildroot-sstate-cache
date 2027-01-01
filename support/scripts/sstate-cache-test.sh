@@ -361,6 +361,48 @@ EOF
     assert_ne "$h_cfgdep1" "$h_cfgdep2" \
         "recipe-referenced config option change must invalidate the package hash"
     pass "recipe-referenced config options invalidate the package hash"
+
+    # Expanded package-prefixed Make variables are hashed with output paths
+    # canonicalized, covering variable-derived recipe inputs.
+    mkdir -p "$root_a/pkgvars" "$root_b/pkgvars"
+    printf 'vars recipe\n' > "$root_a/pkgvars/demo.mk"
+    printf 'vars recipe\n' > "$root_b/pkgvars/demo.mk"
+    printf 'BR2_ARCH="aarch64"\n' > "$root_a/.config"
+    printf 'BR2_ARCH="aarch64"\n' > "$root_b/.config"
+    printf 'DEMO_OPTS=--prefix=%s/host\n' "$root_a" > "$root_a/pkgvars.vars"
+    printf 'DEMO_OPTS=--prefix=%s/host\n' "$root_b" > "$root_b/pkgvars.vars"
+    printf "DEMO_HOOK=make MAKEFLAGS='-j8 --jobserver-auth=fifo:/tmp/GMfifo111 --no-print-directory'\n" \
+        >> "$root_a/pkgvars.vars"
+    printf "DEMO_HOOK=make MAKEFLAGS='-j16 --jobserver-auth=fifo:/tmp/GMfifo222 --no-print-directory'\n" \
+        >> "$root_b/pkgvars.vars"
+    local h_vars_a h_vars_b h_vars_c
+    h_vars_a=$(cd "$root_a" && "$HASH_SCRIPT" --pkg-name demo \
+        --pkg-dir pkgvars --config .config --state-dir "$state" \
+        --log-dir "$logs" --output out-vars-a \
+        --package-vars "$root_a/pkgvars.vars" \
+        --canonical-root "$root_a/host=@HOST_DIR@" \
+        --canonical-root "$root_a=@BASE_DIR@")
+    h_vars_b=$(cd "$root_b" && "$HASH_SCRIPT" --pkg-name demo \
+        --pkg-dir pkgvars --config .config --state-dir "$state" \
+        --log-dir "$logs" --output out-vars-b \
+        --package-vars "$root_b/pkgvars.vars" \
+        --canonical-root "$root_b/host=@HOST_DIR@" \
+        --canonical-root "$root_b=@BASE_DIR@")
+    assert_eq "$h_vars_a" "$h_vars_b" \
+        "package Make variable hashes must be output-path and jobserver independent"
+    printf 'DEMO_OPTS=--prefix=%s/host --enable-foo\n' "$root_a" \
+        > "$root_a/pkgvars.vars"
+    printf "DEMO_HOOK=make MAKEFLAGS='-j8 --jobserver-auth=fifo:/tmp/GMfifo111 --no-print-directory'\n" \
+        >> "$root_a/pkgvars.vars"
+    h_vars_c=$(cd "$root_a" && "$HASH_SCRIPT" --pkg-name demo \
+        --pkg-dir pkgvars --config .config --state-dir "$state" \
+        --log-dir "$logs" --output out-vars-c \
+        --package-vars "$root_a/pkgvars.vars" \
+        --canonical-root "$root_a/host=@HOST_DIR@" \
+        --canonical-root "$root_a=@BASE_DIR@")
+    assert_ne "$h_vars_a" "$h_vars_c" \
+        "package Make variable value change must invalidate the package hash"
+    pass "package Make variables are hashed with canonical paths"
 }
 
 test_external_and_local_hash() {

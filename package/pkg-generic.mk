@@ -216,6 +216,20 @@ define sstate-global-patches
 				$(foreach p,$(sort $(wildcard $(d)/linux/*.patch)),--patch '$(p)'))))
 endef
 
+# Helper newline used when serializing package Make variables.
+define pkg-newline
+
+
+endef
+
+# sstate-write-package-vars
+# Dump expanded package-prefixed Make variables (e.g. CUPS_FILTERS_*) for
+# compute-hash.sh. Values are canonicalized by the hash script so output paths
+# do not affect signatures.
+define sstate-write-package-vars
+	$(file >$(@D)/.sstate-package-vars,$(foreach v,$(sort $(filter $(PKG)_%,$(.VARIABLES))),$(v)=$(subst $(pkg-newline),\n,$($(v)))$(pkg-newline)))
+endef
+
 # sstate-compute-hash
 # Called from .stamp_sstate_checked. Package patches from package/global patch
 # directories are discovered with the same pkg-patches-dirs logic used when
@@ -229,6 +243,13 @@ define sstate-compute-hash
 		--state-dir "$(SSTATE_STATE_DIR)" \
 		--log-dir "$(SSTATE_HASH_DIR)" \
 		--output "$(@D)/.sstate-hash" \
+		--package-vars "$(@D)/.sstate-package-vars" \
+		--canonical-root "$(BASE_DIR)=@BASE_DIR@" \
+		--canonical-root "$(HOST_DIR)=@HOST_DIR@" \
+		--canonical-root "$(STAGING_DIR)=@STAGING_DIR@" \
+		--canonical-root "$(TARGET_DIR)=@TARGET_DIR@" \
+		--canonical-root "$(BINARIES_DIR)=@BINARIES_DIR@" \
+		--canonical-root "$(PER_PACKAGE_DIR)=@PER_PACKAGE_DIR@" \
 		$(if $(filter host,$($(PKG)_TYPE)),--host-env,) \
 		$(foreach name,$(BR2_EXTERNAL_NAMES),--external-root '$(name)=$(BR2_EXTERNAL_$(name)_PATH)') \
 		$(if $(filter local,$($(PKG)_SITE_METHOD)), \
@@ -632,6 +653,7 @@ $(BUILD_DIR)/%/.stamp_downloaded:
 # complete entry exists. This step is ordered after all dependency check
 # steps so dependency signatures are deterministic.
 $(BUILD_DIR)/%/.stamp_sstate_checked:
+	$(call sstate-write-package-vars)
 	$(sstate-ppd-prepare)
 	$(Q)if [ "$(BR2_SSTATE_CACHE)" = "y" ]; then \
 		if [ "$(SSTATE_TIMING)" = "1" ]; then \

@@ -26,7 +26,8 @@
 #       --state-dir <dir> --output <file> [--log-dir <dir>] [--host-env] \
 #       [--source <file>] [--local-src <dir>] [--override-src <dir>] \
 #       [--external-root <name>=<dir> ...] \
-#       [--patch <file> ...] [--extra-file <file> ...] [--dep <name> ...]
+#       [--patch <file> ...] [--extra-file <file> ...] [--dep <name> ...] \
+#       [--canonical-root <path>=<token> ...] [--package-vars <file>]
 #
 # Outputs:
 #   - Writes hex hash to --output file (in package build dir)
@@ -57,6 +58,9 @@ PATCH_FILES=()
 EXTRA_FILES=()
 EXTRA_SOURCES=()
 DEPS=()
+CANONICAL_ROOT_PATHS=()
+CANONICAL_ROOT_TOKENS=()
+PACKAGE_VARS_FILE=""
 
 # Config options excluded from the default all-config hash.
 #
@@ -217,6 +221,26 @@ while [ $# -gt 0 ]; do
             EXTRA_SOURCES+=("$2"); shift 2 ;;
         --dep)
             DEPS+=("$2"); shift 2 ;;
+        --canonical-root)
+            canonical_value="$2"; shift 2
+            case "$canonical_value" in
+                *=*) ;;
+                *) echo "ERROR: invalid --canonical-root value: $canonical_value" >&2; exit 1 ;;
+            esac
+            canonical_path_value="${canonical_value%%=*}"
+            canonical_token="${canonical_value#*=}"
+            while [ "${canonical_path_value%/}" != "$canonical_path_value" ] && [ "$canonical_path_value" != "/" ]; do
+                canonical_path_value="${canonical_path_value%/}"
+            done
+            if [ -z "$canonical_path_value" ] || [ -z "$canonical_token" ]; then
+                echo "ERROR: invalid --canonical-root value: $canonical_value" >&2
+                exit 1
+            fi
+            CANONICAL_ROOT_PATHS+=("$canonical_path_value")
+            CANONICAL_ROOT_TOKENS+=("$canonical_token")
+            ;;
+        --package-vars)
+            PACKAGE_VARS_FILE="$2"; shift 2 ;;
         *)
             echo "ERROR: unknown argument: $1" >&2
             exit 1 ;;
@@ -234,6 +258,39 @@ fi
 # Create temp directory for intermediate files
 TMPDIR=$(mktemp -d /tmp/compute-hash.XXXXXX)
 trap 'rm -rf "$TMPDIR"' EXIT
+
+# Build path-to-token substitutions used to canonicalize package variable
+# values. Sort roots by descending length so longer (nested) output paths are
+# replaced before their parent directory.
+VALUE_ROOT_PATHS=()
+VALUE_ROOT_TOKENS=()
+for i in "${!EXTERNAL_ROOT_PATHS[@]}"; do
+    VALUE_ROOT_PATHS+=("${EXTERNAL_ROOT_PATHS[$i]}")
+    VALUE_ROOT_TOKENS+=("@EXTERNAL@/${EXTERNAL_ROOT_NAMES[$i]}")
+done
+for i in "${!CANONICAL_ROOT_PATHS[@]}"; do
+    VALUE_ROOT_PATHS+=("${CANONICAL_ROOT_PATHS[$i]}")
+    VALUE_ROOT_TOKENS+=("${CANONICAL_ROOT_TOKENS[$i]}")
+done
+VALUE_ROOT_ORDER=()
+if [ ${#VALUE_ROOT_PATHS[@]} -gt 0 ]; then
+    mapfile -t VALUE_ROOT_ORDER < <(
+        for i in "${!VALUE_ROOT_PATHS[@]}"; do
+            printf '%d %d\n' "${#VALUE_ROOT_PATHS[$i]}" "$i"
+        done | LC_ALL=C sort -rn | awk '{print $2}'
+    )
+fi
+
+canonicalize_value() {
+    local value="$1" i root token
+    for i in "${VALUE_ROOT_ORDER[@]}"; do
+        root="${VALUE_ROOT_PATHS[$i]}"
+        token="${VALUE_ROOT_TOKENS[$i]}"
+        [ -n "$root" ] || continue
+        value="${value//"$root"/$token}"
+    done
+    printf '%s\n' "$value"
+}
 
 # Collect all input data into a single file for hashing
 INPUT_FILE="$TMPDIR/input-data"
@@ -385,6 +442,34 @@ else
     echo "NO_PACKAGE_DIR" >> "$INPUT_FILE"
 fi
 
+# 4c. Expanded package-prefixed Make variables (for example CUPS_FILTERS_*).
+#     These capture variable-derived recipe inputs that are not visible as
+#     direct BR2_ references in package files. Output paths are canonicalized
+#     to tokens so signatures stay output-directory independent.
+echo "=== Package Make variables ===" >> "$INPUT_FILE"
+printf 'section package-vars\n' >> "$INPUT_FILE"
+if [ -n "$PACKAGE_VARS_FILE" ]; then
+    if [ -f "$PACKAGE_VARS_FILE" ]; then
+        {
+            while IFS= read -r var_line; do
+                [ -n "$var_line" ] || continue
+                var_line="${var_line#"${var_line%%[![:space:]]*}"}"
+                canonicalize_value "$var_line"
+            done < "$PACKAGE_VARS_FILE"
+        } | sed -E \
+            -e "s/--jobserver-auth=(fifo|pipe):[^[:space:]'\"]+/--jobserver-auth=@JOBSERVER@/g" \
+            -e 's/--jobserver-auth=[0-9,]+/--jobserver-auth=@JOBSERVER@/g' \
+            -e 's/--jobserver-fds=[0-9,]+/--jobserver-fds=@JOBSERVER@/g' \
+            -e 's/(^|[^[:alnum:]_])-j[0-9]+([^[:alnum:]_]|$)/\1-j@JOBS@\2/g' \
+            -e 's/--jobs=[0-9]+/--jobs=@JOBS@/g' | \
+            LC_ALL=C sort >> "$INPUT_FILE"
+    else
+        printf 'package-vars-missing %s\n' "$(canonical_path "$PACKAGE_VARS_FILE")" >> "$INPUT_FILE"
+    fi
+else
+    printf 'NO_PACKAGE_VARS\n' >> "$INPUT_FILE"
+fi
+
 # 5. Host build environment fingerprint (host packages only)
 if [ "$HOST_ENV" = 1 ]; then
     echo "=== Host environment ===" >> "$INPUT_FILE"
@@ -400,6 +485,9 @@ if [ "$HOST_ENV" = 1 ]; then
 fi
 
 # 6. Source: main tarball, additional source files, or override source tree
+#    The package .hash file is already covered by the recursive package
+#    directory hash. Hashing the downloaded files by content as well detects
+#    locally replaced or mismatched archives even if .hash is unchanged.
 echo "=== Source ===" >> "$INPUT_FILE"
 printf 'section source\n' >> "$INPUT_FILE"
 if [ -n "$SOURCE_FILE" ]; then
