@@ -188,6 +188,166 @@ define REMOVE_CONFLICTING_USELESS_FILES_IN_TARGET
 endef
 
 ################################################################################
+# sstate-cache helper macros
+################################################################################
+
+# sstate-installation-locations
+# Installation locations a package may provide cache artifacts for. Empty
+# locations are still captured as valid empty tarballs so that manifests stay
+# complete. All destinations are listed because install hooks may legitimately
+# write to more than one destination (e.g. a target package installing host
+# toolchain symlinks).
+sstate-installation-locations = target staging host images
+
+# sstate-compute-hash
+# Called from .stamp_sstate_checked. Package patches from package/global patch
+# directories are discovered with the same pkg-patches-dirs logic used when
+# applying patches; remote <pkg>_PATCH entries are hashed from DL_DIR.
+define sstate-compute-hash
+	mkdir -p "$(SSTATE_DIR)" "$(SSTATE_HASH_DIR)" "$(SSTATE_STATE_DIR)"; \
+	$(TOPDIR)/support/scripts/compute-hash.sh \
+		--pkg-name "$($(PKG)_NAME)" \
+		--pkg-dir "$($(PKG)_PKGDIR)" \
+		--config "$(BR2_CONFIG)" \
+		--state-dir "$(SSTATE_STATE_DIR)" \
+		--log-dir "$(SSTATE_HASH_DIR)" \
+		--output "$(@D)/.sstate-hash" \
+		$(if $($(PKG)_SOURCE),--source "$($(PKG)_DL_DIR)/$($(PKG)_SOURCE)",) \
+		$(if $($(PKG)_OVERRIDE_SRCDIR),--override-src "$(call qstrip,$($(PKG)_OVERRIDE_SRCDIR))",) \
+		$(foreach dir,$(call pkg-patches-dirs,$(PKG)), \
+			$(foreach p,$(sort $(wildcard $(dir)/*.patch)),--patch '$(p)')) \
+		$(foreach p,$(sort $($(PKG)_PATCH)), \
+			$(if $(findstring ://,$(p)), \
+				--patch '$($(PKG)_DL_DIR)/$(notdir $(p))', \
+				--patch '$(p)')) \
+		$(foreach f,$(sort $($(PKG)_SSTATE_EXTRA_FILES)),--extra-file '$(f)') \
+		$(foreach e,$($(PKG)_EXTRA_DOWNLOADS),--extra-source "$($(PKG)_DL_DIR)/$(notdir $(e))") \
+		$(foreach dep,$($(PKG)_FINAL_RECURSIVE_DEPENDENCIES),--dep $(dep))
+endef
+
+# sstate-check-cache
+# Return success when a complete, manifest-validated cache entry exists for
+# this package.
+define sstate-check-cache
+	HASH=$$(cat "$(@D)/.sstate-hash" 2>/dev/null || true); \
+	[ -n "$$HASH" ] && \
+	$(TOPDIR)/support/scripts/sstate-artifacts.sh manifest-verify \
+		--manifest "$(SSTATE_DIR)/$($(PKG)_NAME)-$$HASH.manifest" \
+		--package "$($(PKG)_NAME)" \
+		--hash "$$HASH" \
+		--phases "$(sstate-installation-locations)" \
+		--dir "$(SSTATE_DIR)"
+endef
+
+# sstate-restore-all
+# Restore all installation locations of the package through the artifact
+# helper. PPD builds restore host before staging; non-PPD builds restore
+# locations in parallel. Return non-zero on any restore failure.
+define sstate-restore-all
+	HASH=$$(cat "$(@D)/.sstate-hash"); \
+	mkdir -p "$(HOST_DIR)" "$(TARGET_DIR)" "$(STAGING_DIR)" "$(BINARIES_DIR)" "$(@D)"; \
+	$(TOPDIR)/support/scripts/sstate-artifacts.sh restore \
+		--manifest "$(SSTATE_DIR)/$($(PKG)_NAME)-$$HASH.manifest" \
+		--dir "$(SSTATE_DIR)" \
+		--package "$($(PKG)_NAME)" \
+		--hash "$$HASH" \
+		--host-dir "$(HOST_DIR)" \
+		--staging-dir "$(STAGING_DIR)" \
+		--target-dir "$(TARGET_DIR)" \
+		--binaries-dir "$(BINARIES_DIR)" \
+		$(if $(filter y,$(BR2_PER_PACKAGE_DIRECTORIES)),--ppd,) \
+		--images-lock "$(BUILD_DIR)/.sstate-images.lock"
+endef
+
+# sstate-manifest-publish
+# Publish the completion manifest after all location artifacts have been
+# captured by sstate-create-artifacts. Deletion records come from the
+# pkg_size_after delta lists: files removed by a package must also be removed
+# from the destination when the cached installation is restored.
+define sstate-manifest-publish
+	HASH=$$(cat "$(@D)/.sstate-hash"); \
+	$(TOPDIR)/support/scripts/sstate-artifacts.sh manifest-publish \
+		--dir "$(SSTATE_DIR)" \
+		--package "$($(PKG)_NAME)" \
+		--hash "$$HASH" \
+		--phases "$(sstate-installation-locations)" \
+		--base-dir "$(BASE_DIR)" \
+		--host-dir "$(HOST_DIR)" \
+		--staging-dir "$(STAGING_DIR)" \
+		--target-dir "$(TARGET_DIR)" \
+		--binaries-dir "$(BINARIES_DIR)" \
+		$(foreach location,$(sstate-installation-locations),--deletions '$(location):$(@D)/.files-list$(if $(filter target,$(location)),,-$(location)).deleted')
+endef
+
+# sstate-relocate
+# Relocate restored package files from the cache origin output directory to
+# the current output directory (text paths and ELF RPATHs).
+define sstate-relocate
+	HASH=$$(cat "$(@D)/.sstate-hash"); \
+	$(TOPDIR)/support/scripts/sstate-relocate.sh \
+		--manifest "$(SSTATE_DIR)/$($(PKG)_NAME)-$$HASH.manifest" \
+		--new-base-dir "$(BASE_DIR)" \
+		--new-host-dir "$(HOST_DIR)" \
+		--new-staging-dir "$(STAGING_DIR)" \
+		--new-target-dir "$(TARGET_DIR)" \
+		--new-binaries-dir "$(BINARIES_DIR)" \
+		--patchelf "$(HOST_DIR)/bin/patchelf"
+endef
+
+# sstate-restore-filelists
+# Reconstruct pkg_size file lists from the restored location artifacts. On a
+# cache hit the normal pkg_size_before/pkg_size_after delta is not computed in
+# this output, so the cached tarballs provide the authoritative restored file
+# list for finalization and package file-list generation.
+define sstate-restore-filelists
+	HASH=$$(cat "$(@D)/.sstate-hash"); \
+	for location in $(sstate-installation-locations); do \
+		case "$$location" in \
+			target) file_list="$(@D)/.files-list.txt";; \
+			staging) file_list="$(@D)/.files-list-staging.txt";; \
+			host) file_list="$(@D)/.files-list-host.txt";; \
+			images) file_list="$(@D)/.files-list-images.txt";; \
+			*) continue;; \
+		esac; \
+		$(TOPDIR)/support/scripts/sstate-artifacts.sh filelist \
+			--tarball "$(SSTATE_DIR)/$($(PKG)_NAME)-$$HASH-$$location.tar.gz" \
+			--package "$($(PKG)_NAME)" \
+			--output "$$file_list" || exit 1; \
+	done
+endef
+
+# sstate-create-artifacts
+# Create cache tarballs from pkg_size_after file lists for every installation
+# location. Called from .stamp_installed on a cache miss. Empty locations
+# produce valid empty tarballs. Tarball capture and manifest publication are
+# separate steps because manifest publication must compute each tarball's
+# checksum and size only after all captures have completed.
+define sstate-create-artifacts
+	set -e; \
+	HASH=$$(cat "$(@D)/.sstate-hash"); \
+	PNAME="$($(PKG)_NAME)"; \
+	[ -n "$$HASH" ] || exit 0; \
+	mkdir -p "$(SSTATE_DIR)"; \
+	for location in $(sstate-installation-locations); do \
+		case "$$location" in \
+			target) file_list="$(@D)/.files-list.txt"; dir_list="$(@D)/.files-dirs.txt"; dest="$(TARGET_DIR)";; \
+			staging) file_list="$(@D)/.files-list-staging.txt"; dir_list="$(@D)/.files-dirs-staging.txt"; dest="$(STAGING_DIR)";; \
+			host) file_list="$(@D)/.files-list-host.txt"; dir_list="$(@D)/.files-dirs-host.txt"; dest="$(HOST_DIR)";; \
+			images) file_list="$(@D)/.files-list-images.txt"; dir_list="$(@D)/.files-dirs-images.txt"; dest="$(BINARIES_DIR)";; \
+			*) echo "WARNING: unknown sstate location '$$location'" >&2; continue;; \
+		esac; \
+		combined="$(@D)/.sstate-filelist-$$location.$$$$"; \
+		if [ -f "$$file_list" ]; then cat "$$file_list" > "$$combined"; fi; \
+		if [ -f "$$dir_list" ]; then cat "$$dir_list" >> "$$combined"; fi; \
+		$(TOPDIR)/support/scripts/sstate-artifacts.sh capture \
+			--file-list "$$combined" \
+			--output "$(SSTATE_DIR)/$${PNAME}-$${HASH}-$${location}.tar.gz" \
+			--dest "$$dest"; \
+		rm -f "$$combined"; \
+	done
+endef
+
+################################################################################
 # Package phase recipe bodies
 ################################################################################
 
@@ -354,6 +514,31 @@ $(BUILD_DIR)/%/.stamp_downloaded:
 	$(foreach hook,$($(PKG)_POST_DOWNLOAD_HOOKS),$(call $(hook))$(sep))
 	$(Q)mkdir -p $(@D)
 	@$(call step_end,download)
+	$(Q)touch $@
+
+# Compute the package state signature and restore cache artifacts when a
+# complete entry exists. This step is ordered after all dependency check
+# steps so dependency signatures are deterministic.
+$(BUILD_DIR)/%/.stamp_sstate_checked:
+	$(Q)if [ "$(BR2_SSTATE_CACHE)" = "y" ]; then \
+		rm -f "$(@D)/.sstate-hit"; \
+		$(call sstate-compute-hash) || exit 1; \
+		echo "$($(PKG)_NAME)" > "$(@D)/.sstate-pkgname"; \
+		mkdir -p "$(SSTATE_DIR)"; \
+		SSTATE_HASH=$$(cat "$(@D)/.sstate-hash"); \
+		exec 9>"$(SSTATE_DIR)/.lock-$($(PKG)_NAME)-$${SSTATE_HASH}"; \
+		flock -x 9; \
+		if $(call sstate-check-cache); then \
+			$(call MESSAGE,"sstate cache hit - restoring artifacts"); \
+			if $(call sstate-restore-all) && $(call sstate-relocate); then \
+				touch "$(@D)/.sstate-hit"; \
+			else \
+				rm -f "$(SSTATE_DIR)/$($(PKG)_NAME)-$${SSTATE_HASH}.manifest"; \
+				echo "WARNING: sstate restore or relocation failed for $($(PKG)_NAME) - rebuilding" >&2; \
+			fi; \
+		fi; \
+		flock -u 9 || true; \
+	fi
 	$(Q)touch $@
 
 # Retrieve actual source archive, e.g. for prebuilt external toolchains
@@ -841,6 +1026,16 @@ ifneq ($(1),host-skeleton)
 $(2)_DEPENDENCIES += host-skeleton
 endif
 
+# sstate-cache needs host-patchelf available before any package restore so
+# that restored host/staging ELF files can be relocated immediately.
+ifeq ($$(BR2_SSTATE_CACHE),y)
+ifneq ($(1),host-skeleton)
+ifneq ($(1),host-patchelf)
+$(2)_DEPENDENCIES += host-patchelf
+endif
+endif
+endif
+
 ifneq ($$(filter cvs git svn,$$($(2)_SITE_METHOD)),)
 $(2)_DOWNLOAD_DEPENDENCIES += \
 	$(BR2_GZIP_HOST_DEPENDENCY) \
@@ -912,6 +1107,15 @@ $(2)_TARGET_EXTRACT =		$$($(2)_DIR)/.stamp_extracted
 $(2)_TARGET_SOURCE =		$$($(2)_DIR)/.stamp_downloaded
 $(2)_TARGET_ACTUAL_SOURCE =	$$($(2)_DIR)/.stamp_actual_downloaded
 $(2)_TARGET_DIRCLEAN =		$$($(2)_DIR)/.stamp_dircleaned
+$(2)_TARGET_SSTATE_CHECKED =	$$($(2)_DIR)/.stamp_sstate_checked
+
+# sstate-cache: per-package state files (virtual packages have no build output)
+ifeq ($$(BR2_SSTATE_CACHE),y)
+ifneq ($$($(2)_IS_VIRTUAL),YES)
+$(2)_SSTATE_HASH_FILE = $$($(2)_DIR)/.sstate-hash
+$(2)_SSTATE_HIT_FILE = $$($(2)_DIR)/.sstate-hit
+endif # !virtual
+endif # BR2_SSTATE_CACHE
 
 # default extract command
 $(2)_EXTRACT_CMDS ?= \
@@ -1023,6 +1227,25 @@ $(1)-extract:			$$($(2)_TARGET_EXTRACT)
 $$($(2)_TARGET_EXTRACT):	$$($(2)_TARGET_SOURCE)
 $$($(2)_TARGET_EXTRACT): | $$($(2)_FINAL_EXTRACT_DEPENDENCIES)
 
+ifeq ($$(BR2_SSTATE_CACHE),y)
+# The sstate check must run after all recursive dependency check steps so that
+# dependency signatures are available, and after the package source is
+# downloaded or rsynced so patches/sources can be hashed. It runs before
+# extract so a cache hit can restore artifacts before configure/build consume
+# them; extract/patch still run afterwards for Kconfig packages and source
+# availability. DOWNLOAD_DEPENDENCIES and EXTRACT_DEPENDENCIES are ordered
+# through source/extract targets respectively.
+$(1)-sstate-checked:		$$($(2)_TARGET_SSTATE_CHECKED)
+$$($(2)_TARGET_SSTATE_CHECKED): | $$(patsubst %,%-sstate-checked,$$($(2)_FINAL_RECURSIVE_DEPENDENCIES))
+ifeq ($$($(2)_OVERRIDE_SRCDIR),)
+$$($(2)_TARGET_SSTATE_CHECKED): | $$($(2)_TARGET_SOURCE)
+else
+$$($(2)_TARGET_SSTATE_CHECKED): | $$($(2)_TARGET_RSYNC)
+endif
+$$($(2)_TARGET_EXTRACT):	$$($(2)_TARGET_SSTATE_CHECKED)
+$$($(2)_TARGET_CONFIGURE):	$$($(2)_TARGET_SSTATE_CHECKED)
+endif
+
 $(1)-depends:		$$($(2)_FINAL_ALL_DEPENDENCIES)
 
 $(1)-source:		$$($(2)_TARGET_SOURCE)
@@ -1122,6 +1345,10 @@ endif
 			rm -f $$($(2)_TARGET_INSTALL_TARGET)
 			rm -f $$($(2)_TARGET_INSTALL_IMAGES)
 			rm -f $$($(2)_TARGET_INSTALL_HOST)
+			if [ -f $$($(2)_DIR)/.sstate-hit ]; then \
+				rm -f $$($(2)_TARGET_CONFIGURE); \
+			fi
+			rm -f $$($(2)_DIR)/.sstate-hit
 
 $(1)-reinstall:		$(1)-clean-for-reinstall .WAIT $(1)
 
@@ -1150,6 +1377,7 @@ $$($(2)_TARGET_RSYNC):			PKG=$(2)
 $$($(2)_TARGET_PATCH):			PKG=$(2)
 $$($(2)_TARGET_EXTRACT):		PKG=$(2)
 $$($(2)_TARGET_SOURCE):			PKG=$(2)
+$$($(2)_TARGET_SSTATE_CHECKED):		PKG=$(2)
 $$($(2)_TARGET_ACTUAL_SOURCE):		PKG=$(2)
 $$($(2)_TARGET_DIRCLEAN):		PKG=$(2)
 $$($(2)_TARGET_DIRCLEAN):		NAME=$(1)
@@ -1370,7 +1598,8 @@ DL_TOOLS_DEPENDENCIES += $$(call extractor-system-dependency,$$($(2)_SOURCE))
 	$(1)-show-depends \
 	$(1)-show-info \
 	$(1)-show-version \
-	$(1)-source
+	$(1)-source \
+	$(1)-sstate-checked
 
 ifneq ($$($(2)_SOURCE),)
 ifeq ($$($(2)_SITE),)
