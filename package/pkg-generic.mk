@@ -269,23 +269,12 @@ define sstate-compute-hash
 endef
 
 # sstate-package-excluded
-# Determine whether this package must bypass the cache because it is a user
-# override or one of its recursive dependencies is excluded. Sets shell
-# variable SSTATE_PACKAGE_EXCLUDED to "yes" or "no".
-define sstate-package-excluded
-		SSTATE_PACKAGE_EXCLUDED="no"; \
-		if [ -n "$(call qstrip,$($(PKG)_OVERRIDE_SRCDIR))" ]; then \
-			SSTATE_PACKAGE_EXCLUDED="yes"; \
-		fi; \
-		if [ "$${SSTATE_PACKAGE_EXCLUDED}" = "no" ]; then \
-			for SSTATE_DEP in $($(PKG)_FINAL_RECURSIVE_DEPENDENCIES); do \
-				if [ -f "$(SSTATE_STATE_DIR)/$${SSTATE_DEP}.excluded" ]; then \
-					SSTATE_PACKAGE_EXCLUDED="yes"; \
-					break; \
-				fi; \
-			done; \
-		fi
-endef
+# Expand to "yes" when this package must bypass the cache because it is a
+# user override or one of its recursive dependencies is excluded.
+sstate-package-excluded = $(strip $(or \
+	$(if $(call qstrip,$($(PKG)_OVERRIDE_SRCDIR)),yes), \
+	$(foreach dep,$($(PKG)_FINAL_RECURSIVE_DEPENDENCIES), \
+		$(if $(wildcard $(SSTATE_STATE_DIR)/$(dep).excluded),yes))))
 
 # sstate-check-cache
 # Return success when a complete, manifest-validated cache entry exists for
@@ -664,8 +653,7 @@ $(BUILD_DIR)/%/.stamp_sstate_checked:
 		fi; \
 		rm -f "$(@D)/.sstate-hit" "$(@D)/.sstate-excluded"; \
 		mkdir -p "$(SSTATE_STATE_DIR)" "$(SSTATE_DIR)"; \
-		$(call sstate-package-excluded); \
-		if [ "$${SSTATE_PACKAGE_EXCLUDED}" = "yes" ]; then \
+		if [ -n "$(sstate-package-excluded)" ]; then \
 			rm -f "$(@D)/.sstate-hash" "$(@D)/.sstate-force-miss" \
 				"$(SSTATE_STATE_DIR)/$($(PKG)_NAME).hash"; \
 			: > "$(SSTATE_STATE_DIR)/$($(PKG)_NAME).excluded"; \
@@ -888,7 +876,7 @@ $(BUILD_DIR)/%/.stamp_installed:
 		$(call sstate-restore-filelists); \
 		if [ "$(SSTATE_TIMING)" = "1" ]; then \
 			SSTATE_T_NOW=$$(date +%s%N); \
-			HASH=$$(cat "$(@D)/.sstate-hash" | tr -d '\012'); \
+			HASH=$$(cat "$(@D)/.sstate-hash"); \
 			printf 'sstate-filelist\t%s\t%s\t%s\n' \
 				"$($(PKG)_NAME)" "$${HASH}" \
 				$$(( (SSTATE_T_NOW - SSTATE_T_MARK) / 1000000 )) \
