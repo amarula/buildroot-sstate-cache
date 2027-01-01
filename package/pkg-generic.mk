@@ -121,24 +121,45 @@ endif  # PPD
 # $(1): base directory to search in
 # $(2): suffix of file (optional)
 define pkg_size_before
-	cd $(1); \
+	( set -e; set -o pipefail; cd $(1); \
 	LC_ALL=C find . -not -path './$(STAGING_SUBDIR)/*' \( -type f -o -type l \) -printf '%T@:%i:%#m:%y:%s,%p\n' \
-		| LC_ALL=C sort > $($(PKG)_DIR)/.files-list$(2).before
+		| LC_ALL=C sort > $($(PKG)_DIR)/.files-list$(2).before; \
+	LC_ALL=C find . -not -path './$(STAGING_SUBDIR)/*' -type d -printf '%p\n' \
+		| LC_ALL=C sort > $($(PKG)_DIR)/.files-dirs$(2).before )
 endef
 
 # $(1): base directory to search in
 # $(2): suffix of file (optional)
 define pkg_size_after
-	cd $(1); \
+	( set -e; set -o pipefail; cd $(1); \
 	LC_ALL=C find . -not -path './$(STAGING_SUBDIR)/*' \( -type f -o -type l \) -printf '%T@:%i:%#m:%y:%s,%p\n' \
-		| LC_ALL=C sort > $($(PKG)_DIR)/.files-list$(2).after
+		| LC_ALL=C sort > $($(PKG)_DIR)/.files-list$(2).after; \
 	LC_ALL=C comm -13 \
 		$($(PKG)_DIR)/.files-list$(2).before \
 		$($(PKG)_DIR)/.files-list$(2).after \
 		| sed -r -e 's/^[^,]+/$($(PKG)_NAME)/' \
-		> $($(PKG)_DIR)/.files-list$(2).txt
-	rm -f $($(PKG)_DIR)/.files-list$(2).before
-	rm -f $($(PKG)_DIR)/.files-list$(2).after
+		> $($(PKG)_DIR)/.files-list$(2).txt; \
+	LC_ALL=C sed 's/^[^,]*,//' $($(PKG)_DIR)/.files-list$(2).before \
+		| LC_ALL=C sort -u > $($(PKG)_DIR)/.files-list$(2).before.paths; \
+	LC_ALL=C sed 's/^[^,]*,//' $($(PKG)_DIR)/.files-list$(2).after \
+		| LC_ALL=C sort -u > $($(PKG)_DIR)/.files-list$(2).after.paths; \
+	LC_ALL=C comm -23 \
+		$($(PKG)_DIR)/.files-list$(2).before.paths \
+		$($(PKG)_DIR)/.files-list$(2).after.paths \
+		> $($(PKG)_DIR)/.files-list$(2).deleted; \
+	LC_ALL=C find . -not -path './$(STAGING_SUBDIR)/*' -type d -printf '%p\n' \
+		| LC_ALL=C sort > $($(PKG)_DIR)/.files-dirs$(2).after; \
+	LC_ALL=C comm -13 \
+		$($(PKG)_DIR)/.files-dirs$(2).before \
+		$($(PKG)_DIR)/.files-dirs$(2).after \
+		| sed -r -e 's/^/$($(PKG)_NAME),/' \
+		> $($(PKG)_DIR)/.files-dirs$(2).txt; \
+	rm -f $($(PKG)_DIR)/.files-list$(2).before; \
+	rm -f $($(PKG)_DIR)/.files-list$(2).after; \
+	rm -f $($(PKG)_DIR)/.files-list$(2).before.paths; \
+	rm -f $($(PKG)_DIR)/.files-list$(2).after.paths; \
+	rm -f $($(PKG)_DIR)/.files-dirs$(2).before; \
+	rm -f $($(PKG)_DIR)/.files-dirs$(2).after )
 endef
 
 define check_bin_arch
