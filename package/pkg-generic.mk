@@ -55,14 +55,6 @@ define step_time
 endef
 GLOBAL_INSTRUMENTATION_HOOKS += step_time
 
-# This hook checks that host packages that need libraries that we build
-# have a proper DT_RPATH or DT_RUNPATH tag
-define check_host_rpath
-	$(if $(filter install-host,$(2)),\
-		$(if $(filter end,$(1)),support/scripts/check-host-rpath $(3) $(HOST_DIR) $(PER_PACKAGE_DIR)))
-endef
-GLOBAL_INSTRUMENTATION_HOOKS += check_host_rpath
-
 define step_check_build_dir_one
 	if [ -d $(2) ]; then \
 		printf "%s: installs files in %s\n" $(1) $(2) >&2; \
@@ -198,6 +190,11 @@ endef
 # write to more than one destination (e.g. a target package installing host
 # toolchain symlinks).
 sstate-installation-locations = target staging host images
+
+# sstate-phase-hit
+# Expand to non-empty when sstate-cache is enabled and the package has a
+# cache-hit marker in its build directory.
+sstate-phase-hit = $(and $(filter y,$(BR2_SSTATE_CACHE)),$(wildcard $(1)/.sstate-hit))
 
 # sstate-compute-hash
 # Called from .stamp_sstate_checked. Package patches from package/global patch
@@ -579,42 +576,55 @@ $(foreach dir,$(call qstrip,$(BR2_GLOBAL_PATCH_DIR)),\
 # Configure
 $(BUILD_DIR)/%/.stamp_configured:
 	@$(call step_start,configure)
-	$(pkg-configure-body)
+	$(if $(call sstate-phase-hit,$(@D)),\
+		@echo ">>> $($(PKG)_NAME)  Skipping configure (sstate cache hit)",\
+		$(pkg-configure-body))
 	@$(call step_end,configure)
 	$(Q)touch $@
 
 # Build
 $(BUILD_DIR)/%/.stamp_built:
 	@$(call step_start,build)
-	$(pkg-build-body)
+	$(if $(call sstate-phase-hit,$(@D)),\
+		@echo ">>> $($(PKG)_NAME)  Skipping building (sstate cache hit)",\
+		$(pkg-build-body))
 	@$(call step_end,build)
 	$(Q)touch $@
 
 # Install to host dir
 $(BUILD_DIR)/%/.stamp_host_installed:
 	@$(call step_start,install-host)
-	$(pkg-install-host-body)
+	$(if $(call sstate-phase-hit,$(@D)),\
+		@echo ">>> $($(PKG)_NAME)  Skipping install to host (sstate cache hit)",\
+		$(pkg-install-host-body)\
+		$(Q)support/scripts/check-host-rpath $($(PKG)_NAME) $(HOST_DIR) $(PER_PACKAGE_DIR))
 	@$(call step_end,install-host)
 	$(Q)touch $@
 
 # Install to staging dir
 $(BUILD_DIR)/%/.stamp_staging_installed:
 	@$(call step_start,install-staging)
-	$(pkg-install-staging-body)
+	$(if $(call sstate-phase-hit,$(@D)),\
+		@echo ">>> $($(PKG)_NAME)  Skipping install to staging (sstate cache hit)",\
+		$(pkg-install-staging-body))
 	@$(call step_end,install-staging)
 	$(Q)touch $@
 
 # Install to images dir
 $(BUILD_DIR)/%/.stamp_images_installed:
 	@$(call step_start,install-image)
-	$(pkg-install-images-body)
+	$(if $(call sstate-phase-hit,$(@D)),\
+		@echo ">>> $($(PKG)_NAME)  Skipping install to images (sstate cache hit)",\
+		$(pkg-install-images-body))
 	@$(call step_end,install-image)
 	$(Q)touch $@
 
 # Install to target dir
 $(BUILD_DIR)/%/.stamp_target_installed:
 	@$(call step_start,install-target)
-	$(pkg-install-target-body)
+	$(if $(call sstate-phase-hit,$(@D)),\
+		@echo ">>> $($(PKG)_NAME)  Skipping install to target (sstate cache hit)",\
+		$(pkg-install-target-body))
 	$(Q)if test -n "$($(PKG)_CONFIG_SCRIPTS)" ; then \
 		$(RM) -f $(addprefix $(TARGET_DIR)/usr/bin/,$($(PKG)_CONFIG_SCRIPTS)) ; \
 	fi
@@ -624,11 +634,25 @@ $(BUILD_DIR)/%/.stamp_target_installed:
 # Final installation step, completed when all installation steps
 # (host, images, staging, target) have completed
 $(BUILD_DIR)/%/.stamp_installed:
-	@$(call pkg_size_after,$(TARGET_DIR))
-	@$(call pkg_size_after,$(STAGING_DIR),-staging)
-	@$(call pkg_size_after,$(BINARIES_DIR),-images)
-	@$(call pkg_size_after,$(HOST_DIR),-host)
-	@$(call check_bin_arch)
+	$(Q)if [ "$(BR2_SSTATE_CACHE)" = "y" ] && [ -f "$(@D)/.sstate-hit" ]; then \
+		$(call sstate-restore-filelists); \
+		echo ">>> $($(PKG)_NAME)  Skipping install finalize (sstate cache hit)"; \
+	else \
+		$(call pkg_size_after,$(TARGET_DIR)) || exit 1; \
+		$(call pkg_size_after,$(STAGING_DIR),-staging) || exit 1; \
+		$(call pkg_size_after,$(BINARIES_DIR),-images) || exit 1; \
+		$(call pkg_size_after,$(HOST_DIR),-host) || exit 1; \
+		$(call check_bin_arch) || exit 1; \
+		if [ "$(BR2_SSTATE_CACHE)" = "y" ]; then \
+			HASH=$$(cat "$(@D)/.sstate-hash"); \
+			mkdir -p "$(SSTATE_DIR)"; \
+			exec 8>"$(SSTATE_DIR)/.lock-$($(PKG)_NAME)-$${HASH}"; \
+			flock -x 8; \
+			( $(call sstate-create-artifacts) ) || { flock -u 8; exit 1; }; \
+			$(call sstate-manifest-publish) || { flock -u 8; exit 1; }; \
+			flock -u 8; \
+		fi; \
+	fi
 	$(Q)touch $@
 
 # Remove package sources
