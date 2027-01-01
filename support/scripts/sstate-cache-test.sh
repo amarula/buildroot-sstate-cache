@@ -314,6 +314,53 @@ EOF
         --config .config --state-dir "$state" --log-dir "$logs" --output out-acl2)
     assert_eq "$h_acl1" "$h_acl2" "package token must match at underscore boundaries"
     pass "package config token matching uses underscore boundaries"
+
+    # Global configuration options are hashed by default (not only an
+    # allowlist), so uncommon global options invalidate package signatures.
+    mkdir -p "$root_a/pkgopt"
+    printf 'option recipe\n' > "$root_a/pkgopt/demo.mk"
+    cat > "$root_a/.config" <<'EOF'
+BR2_ARCH="aarch64"
+BR2_OPTIMIZE_2=y
+EOF
+    local h_opt1 h_opt2
+    h_opt1=$(cd "$root_a" && "$HASH_SCRIPT" --pkg-name demo --pkg-dir pkgopt \
+        --config .config --state-dir "$state" --log-dir "$logs" --output out-opt1)
+    sed -i 's/^BR2_OPTIMIZE_2=y$/# BR2_OPTIMIZE_2 is not set/' "$root_a/.config"
+    h_opt2=$(cd "$root_a" && "$HASH_SCRIPT" --pkg-name demo --pkg-dir pkgopt \
+        --config .config --state-dir "$state" --log-dir "$logs" --output out-opt2)
+    assert_ne "$h_opt1" "$h_opt2" \
+        "global config option change must invalidate the package hash"
+    pass "global config options are hashed by default"
+
+    # A package recipe can condition its configure/build/install commands on
+    # a config option that is neither a dependency nor matches the package
+    # name (e.g. cups-filters using BR2_PACKAGE_GHOSTSCRIPT at configure time
+    # although ghostscript is only a runtime dependency). Changing such an
+    # option must invalidate the package hash.
+    mkdir -p "$root_a/pkg3"
+    cat > "$root_a/pkg3/cups-filters.mk" <<'EOF'
+ifeq ($(BR2_PACKAGE_GHOSTSCRIPT),y)
+CUPS_FILTERS_CONF_OPTS += --enable-ghostscript
+else
+CUPS_FILTERS_CONF_OPTS += --disable-ghostscript
+endif
+EOF
+    cat > "$root_a/.config" <<'EOF'
+BR2_ARCH="aarch64"
+BR2_PACKAGE_GHOSTSCRIPT=y
+EOF
+    local h_cfgdep1 h_cfgdep2
+    h_cfgdep1=$(cd "$root_a" && "$HASH_SCRIPT" --pkg-name cups-filters \
+        --pkg-dir pkg3 --config .config --state-dir "$state" \
+        --log-dir "$logs" --output out-cfgdep1)
+    sed -i 's/^BR2_PACKAGE_GHOSTSCRIPT=y$/# BR2_PACKAGE_GHOSTSCRIPT is not set/' "$root_a/.config"
+    h_cfgdep2=$(cd "$root_a" && "$HASH_SCRIPT" --pkg-name cups-filters \
+        --pkg-dir pkg3 --config .config --state-dir "$state" \
+        --log-dir "$logs" --output out-cfgdep2)
+    assert_ne "$h_cfgdep1" "$h_cfgdep2" \
+        "recipe-referenced config option change must invalidate the package hash"
+    pass "recipe-referenced config options invalidate the package hash"
 }
 
 test_external_and_local_hash() {
