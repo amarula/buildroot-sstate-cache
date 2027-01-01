@@ -69,6 +69,11 @@ LINUX_MAKE_ENV = \
 	BR_BINARIES_DIR=$(BINARIES_DIR)
 
 LINUX_INSTALL_IMAGES = YES
+# Staging installation provides the kbuild output tree used by out-of-tree
+# kernel module packages when the kernel build directory is not available
+# (for example after restoring Linux from the sstate-cache).
+LINUX_INSTALL_STAGING = YES
+LINUX_KBUILD_STAGING_DIR = $(STAGING_DIR)/usr/src/linux-kbuild
 LINUX_DEPENDENCIES = \
 	host-kmod \
 	$(BR2_MAKE_HOST_DEPENDENCY)
@@ -598,6 +603,39 @@ endef
 define LINUX_INSTALL_IMAGES_CMDS
 	$(call LINUX_INSTALL_IMAGE,$(BINARIES_DIR))
 	$(call LINUX_INSTALL_DTB,$(BINARIES_DIR))
+endef
+
+# Install the generated kbuild output tree needed to build out-of-tree kernel
+# modules into staging. The kernel source tree in $(LINUX_DIR) is still
+# extracted and patched on cache hits; this directory provides the generated
+# configuration headers, scripts, symbol versions and other build outputs so
+# module builds can use KBUILD_OUTPUT instead of relying on the kernel build
+# directory contents.
+define LINUX_INSTALL_STAGING_CMDS
+	$(Q)if [ -n "$(strip $(LINUX_NEEDS_MODULES))" ]; then \
+		set -e; \
+		rm -rf "$(LINUX_KBUILD_STAGING_DIR)"; \
+		mkdir -p "$(LINUX_KBUILD_STAGING_DIR)/include" \
+			"$(LINUX_KBUILD_STAGING_DIR)/arch/$(KERNEL_ARCH)/include"; \
+		cp -a "$(LINUX_DIR)/.config" "$(LINUX_KBUILD_STAGING_DIR)/"; \
+		if [ -f "$(LINUX_DIR)/Module.symvers" ]; then \
+			cp -a "$(LINUX_DIR)/Module.symvers" "$(LINUX_KBUILD_STAGING_DIR)/"; \
+		elif [ -f "$(LINUX_DIR)/vmlinux.symvers" ]; then \
+			cp -a "$(LINUX_DIR)/vmlinux.symvers" \
+				"$(LINUX_KBUILD_STAGING_DIR)/Module.symvers"; \
+		fi; \
+		cp -a "$(LINUX_DIR)/include/config" \
+			"$(LINUX_DIR)/include/generated" \
+			"$(LINUX_KBUILD_STAGING_DIR)/include/"; \
+		cp -a "$(LINUX_DIR)/arch/$(KERNEL_ARCH)/include/generated" \
+			"$(LINUX_KBUILD_STAGING_DIR)/arch/$(KERNEL_ARCH)/include/"; \
+		cp -a "$(LINUX_DIR)/scripts" "$(LINUX_KBUILD_STAGING_DIR)/"; \
+		if [ -d "$(LINUX_DIR)/tools/objtool" ]; then \
+			mkdir -p "$(LINUX_KBUILD_STAGING_DIR)/tools"; \
+			cp -a "$(LINUX_DIR)/tools/objtool" \
+				"$(LINUX_KBUILD_STAGING_DIR)/tools/"; \
+		fi; \
+	fi
 endef
 
 ifeq ($(BR2_STRIP_strip),y)

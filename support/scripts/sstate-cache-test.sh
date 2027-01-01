@@ -6,7 +6,8 @@
 #   sstate-cache-test.sh smoke     Build the minimal test config cold/warm/cross-O
 #   sstate-cache-test.sh ppd       Test parallel builds with per-package directories
 #   sstate-cache-test.sh external  Test external trees, local site, overrides and PPD
-#   sstate-cache-test.sh all       Run unit, smoke, ppd and external tests
+#   sstate-cache-test.sh kmod      Test out-of-tree kernel module after Linux cache hit
+#   sstate-cache-test.sh all       Run unit, smoke, ppd, external and kmod tests
 #
 # Environment:
 #   JOBS                 parallelism for build tests (default: 8)
@@ -2148,6 +2149,116 @@ EOF
     pass "PPD override package and recursive dependents bypass cache; unrelated packages hit"
 }
 
+test_kmod() {
+    echo "== out-of-tree kernel module sstate tests"
+    if [ ! -x /opt/gcc-arm-9.2-2019.12-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-gcc ]; then
+        echo "SKIP: preinstalled ARM GNU aarch64 toolchain not available"
+        return 0
+    fi
+    local ktar="$TOPDIR/dl/linux/linux-6.12.80.tar.xz"
+    if [ ! -f "$ktar" ]; then
+        echo "SKIP: Linux 6.12.80 tarball not available: $ktar"
+        return 0
+    fi
+
+    local tmp="$WORK/kmod"
+    local tree="$tmp/tree"
+    local cache="$tmp/cache"
+    local out="$tmp/out"
+    mkdir -p "$tree/package/ext-kmod/src"
+    cat > "$tree/external.desc" <<'EOF'
+name: KMOD_TEST
+desc: sstate-cache out-of-tree kernel module test
+EOF
+    cat > "$tree/external.mk" <<'EOF'
+include $(sort $(wildcard $(BR2_EXTERNAL_KMOD_TEST_PATH)/package/*/*.mk))
+EOF
+    cat > "$tree/Config.in" <<'EOF'
+source "$BR2_EXTERNAL_KMOD_TEST_PATH/package/ext-kmod/Config.in"
+EOF
+    cat > "$tree/package/ext-kmod/Config.in" <<'EOF'
+config BR2_PACKAGE_EXT_KMOD
+	bool "ext-kmod"
+	depends on BR2_LINUX_KERNEL
+	help
+	  Out-of-tree kernel module used by the sstate-cache test harness.
+EOF
+    cat > "$tree/package/ext-kmod/ext-kmod.mk" <<'EOF'
+EXT_KMOD_VERSION = 1.0
+EXT_KMOD_SITE = $(BR2_EXTERNAL_KMOD_TEST_PATH)/package/ext-kmod/src
+EXT_KMOD_SITE_METHOD = local
+EXT_KMOD_LICENSE = GPL-2.0
+
+$(eval $(kernel-module))
+$(eval $(generic-package))
+EOF
+    cat > "$tree/package/ext-kmod/src/Makefile" <<'EOF'
+obj-m += ext_kmod.o
+EOF
+    cat > "$tree/package/ext-kmod/src/ext_kmod.c" <<'EOF'
+#include <linux/init.h>
+#include <linux/kernel.h>
+#include <linux/module.h>
+
+static int __init ext_kmod_init(void)
+{
+	return 0;
+}
+
+static void __exit ext_kmod_exit(void)
+{
+}
+
+module_init(ext_kmod_init);
+module_exit(ext_kmod_exit);
+MODULE_LICENSE("GPL");
+EOF
+
+    local def="$tmp/defconfig-kmod"
+    {
+        cat "$DEFCONFIG"
+        printf '\nBR2_PACKAGE_EXT_KMOD=y\n'
+        printf 'BR2_LINUX_KERNEL=y\n'
+        printf 'BR2_LINUX_KERNEL_CUSTOM_TARBALL=y\n'
+        printf 'BR2_LINUX_KERNEL_CUSTOM_TARBALL_LOCATION="file://%s"\n' "$ktar"
+        printf 'BR2_LINUX_KERNEL_USE_CUSTOM_CONFIG=y\n'
+        printf 'BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="%s"\n' \
+            "$TOPDIR/board/qemu/aarch64-virt/linux.config"
+    } > "$def"
+
+    echo "-- cold build with out-of-tree kernel module"
+    build_config "$out" "$tmp/cold.log" "$cache" "$def" "$tree"
+    verify_cache_manifests "$cache" >/dev/null
+    local kos
+    kos=$(find "$out/target/lib/modules" -name 'ext_kmod.ko' 2>/dev/null | head -n1 || true)
+    [ -n "$kos" ] || fail "ext-kmod kernel module was not built in the cold build"
+    compgen -G "$cache/ext-kmod-*.manifest" >/dev/null \
+        || fail "ext-kmod manifest was not published"
+    [ -f "$out/staging/usr/src/linux-kbuild/.config" ] \
+        || fail "Linux staging kbuild SDK was not installed"
+    pass "cold build built and cached the out-of-tree kernel module"
+
+    echo "-- warm build: Linux from cache, kernel module rebuilt"
+    # Force only ext-kmod to miss the cache while keeping the Linux cache hit.
+    rm -f "$cache"/ext-kmod-*.manifest
+    make -s -C "$TOPDIR" O="$out" clean > "$tmp/clean.log" 2>&1
+    if ! BR2_SSTATE_CACHE_DIR="$cache" make -C "$TOPDIR" O="$out" \
+        BR2_EXTERNAL="$tree" -j"$JOBS" > "$tmp/warm.log" 2>&1; then
+        tail -80 "$tmp/warm.log" >&2
+        fail "out-of-tree kernel module build failed after Linux sstate cache hit"
+    fi
+    grep -aq ">>> linux .*sstate cache hit" "$tmp/warm.log" \
+        || fail "Linux did not hit the sstate cache in the warm module build"
+    grep -aq ">>> ext-kmod .*Building" "$tmp/warm.log" \
+        || fail "ext-kmod was not rebuilt in the warm module build"
+    [ -f "$out/staging/usr/src/linux-kbuild/.config" ] \
+        || fail "Linux staging kbuild SDK was not restored on cache hit"
+    kos=$(find "$out/target/lib/modules" -name 'ext_kmod.ko' 2>/dev/null | head -n1 || true)
+    [ -n "$kos" ] || fail "ext-kmod kernel module missing after warm cache-hit build"
+    verify_cache_manifests "$cache" >/dev/null
+    pass "out-of-tree kernel module built successfully with Linux restored from sstate cache"
+}
+
 run_relocation_tests() {
     if command -v python3 >/dev/null 2>&1; then
         test_relocate
@@ -2184,6 +2295,9 @@ main() {
         external)
             test_external
             ;;
+        kmod)
+            test_kmod
+            ;;
         all)
             test_compute_hash_real
             test_external_and_local_hash
@@ -2198,12 +2312,13 @@ main() {
             test_smoke
             test_ppd
             test_external
+            test_kmod
             ;;
         -h|--help)
             sed -n '2,22p' "$0"
             ;;
         *)
-            echo "Usage: $0 {unit|smoke|ppd|external|all}" >&2
+            echo "Usage: $0 {unit|smoke|ppd|external|kmod|all}" >&2
             exit 1
             ;;
     esac

@@ -73,6 +73,7 @@ define $(2)_KERNEL_MODULES_BUILD
 	$$(foreach d,$$($(2)_MODULE_SUBDIRS), \
 		$$(LINUX_MAKE_ENV) $$($$(PKG)_MAKE) \
 			-C $$(LINUX_DIR) \
+			KBUILD_OUTPUT=$$(LINUX_KBUILD_STAGING_DIR) \
 			$$(LINUX_MAKE_FLAGS) \
 			$$($(2)_MODULE_MAKE_OPTS) \
 			PWD=$$(@D)/$$(d) \
@@ -89,6 +90,7 @@ define $(2)_KERNEL_MODULES_INSTALL
 	$$(foreach d,$$($(2)_MODULE_SUBDIRS), \
 		$$(LINUX_MAKE_ENV) $$($$(PKG)_MAKE) \
 			-C $$(LINUX_DIR) \
+			KBUILD_OUTPUT=$$(LINUX_KBUILD_STAGING_DIR) \
 			$$(LINUX_MAKE_FLAGS) \
 			$$($(2)_MODULE_MAKE_OPTS) \
 			PWD=$$(@D)/$$(d) \
