@@ -20,7 +20,7 @@
         <mxCell id="ttl6" value="Valid entry" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="43" y="110" width="159" height="24" as="geometry" />
         </mxCell>
-        <mxCell id="bdy7" value="manifest verified&#10;phases and&#10;artifact sizes" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="bdy7" value="manifest verified&#10;locations and&#10;artifact sizes" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="45" y="138" width="155" height="109" as="geometry" />
         </mxCell>
         <mxCell id="rs8" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#d5e8d4;strokeColor=#82b366;strokeWidth=1.5;" vertex="1" parent="1">

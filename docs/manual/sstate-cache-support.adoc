@@ -70,10 +70,16 @@ signature from the following inputs:
   package recipe files (for example a conditional using an option that is
   only a runtime dependency) are hashed explicitly, so adding or removing
   unrelated packages does not invalidate the cache while recipe-affecting
-  options do.
-. The source tarball and extra downloads, the content of a local
-  +SITE_METHOD=local+ source tree, or an override source tree for unit
-  testing of the hash helper
+  options do. Expanded package-prefixed Make variables are also hashed,
+  with output paths canonicalized and volatile make jobserver tokens
+  (job count and FIFO names) normalized so signatures do not depend on
+  make parallelism.
+. The contents of the source tarball and extra downloads, the content of a
+  local +SITE_METHOD=local+ source tree, or an override source tree for
+  unit testing of the hash helper. The package +.hash+ recipe file is already
+  part of the recursive package directory hash; hashing the downloaded
+  files as well catches locally replaced or mismatched archives even when
+  the +.hash+ file itself is unchanged
 . The contents of the package override file (+local.mk+) and each
   external tree's +external.mk+ when present
 . The exact state signatures of all recursive dependencies. If a
@@ -121,9 +127,15 @@ File ownership is tracked using Buildroot's existing
 links, extended with tracking of newly created directories and deleted
 paths. On a cache hit, the per-package +.files-list*.txt+ files are
 reconstructed from the restored tarballs so that package file-list
-generation and finalization continue to work normally.
+generation and finalization continue to work normally without rescanning
+the destination directories; the normal +pkg_size_before+ baseline is not
+recorded because configure is skipped, and +BINARIES_DIR+ is shared
+between packages under per-package directories.
 
-Artifacts are built from the tracked file and directory lists.
+Artifacts are built from the tracked file and directory lists. Capturing
+the tarballs and publishing the manifest are separate steps because the
+manifest records the final checksums and sizes after all location
+tarballs have been written.
 
 image::sstate-cache-cache-miss.svg[Cache miss flow, artifact capture and cache directory layout]
 
@@ -139,6 +151,16 @@ post-install fixups and size scans are skipped. The download, extract and
 patch steps still run, and the restored per-package file lists are
 reconstructed from the artifacts so that package file-list generation and
 finalization continue to work normally.
+
+When Linux modules are needed, the Linux install-staging step also installs
+the generated kbuild output tree in
++$(STAGING_DIR)/usr/src/linux-kbuild+ (configuration headers, scripts,
+symbol versions and other generated build outputs). The kernel-module
+infrastructure builds and installs external modules with
++KBUILD_OUTPUT+ pointing at this staging tree, so after a Linux cache hit
+the generated kbuild files are restored through the normal staging
+artifact while the kernel source tree is still extracted and patched as
+usual.
 
 image::sstate-cache-cache-hit.svg[Cache hit restore-only flow and relocation]
 
@@ -209,8 +231,10 @@ different package.
 
 Explicit package rebuild targets (+<pkg>-rebuild+, +<pkg>-reconfigure+
 and +<pkg>-reinstall+) bypass cache lookup for that package, recompute
-its signature before publishing new artifacts and do not force the
-configure step to rerun on a plain rebuild.
+its signature before publishing new artifacts and remove the
+sstate-checked stamp. A plain rebuild keeps the configure stamp unless
+the package had been restored from the cache, in which case configure
+must run again before rebuilding.
 
 Note that Buildroot itself does not allow an external tree to replace a
 built-in package recipe by defining the same package name a second
@@ -240,13 +264,15 @@ transitively.
 +utils/docker-run+ makes the cache usable from both environments. It
 determines the sstate cache directory from the +BR2_SSTATE_CACHE_DIR+
 environment variable if set, or from the Buildroot configuration when
-sstate-cache is enabled (including a +$(HOME)+ path, expanded using the
-host home directory), falling back to +$HOME/.buildroot-sstate-cache+. It
-creates the directory if needed, bind-mounts it into the container at the
-same absolute path, and exports +BR2_SSTATE_CACHE_DIR+ to the command run
-inside the container. Artifacts for target packages can then be shared
-between container and host builds, while host package artifacts are kept
-distinct by their host environment fingerprint.
+sstate-cache is enabled (expanding a +$(HOME)+ path using the host home
+directory and defaulting to +$HOME/.buildroot-sstate-cache+ when no path
+is configured). If no enabled configuration is found, cache sharing is
+not enabled. When a cache directory is resolved, it creates the directory
+if needed, bind-mounts it into the container at the same absolute path,
+and exports +BR2_SSTATE_CACHE_DIR+ to the command run inside the
+container. Artifacts for target packages can then be shared between
+container and host builds, while host package artifacts are kept distinct
+by their host environment fingerprint.
 
 The fingerprint records versions, not the full contents of the host
 toolchain, libraries or kernel. Build environments that report identical
@@ -274,8 +300,11 @@ Because +BINARIES_DIR+ remains shared between packages even with
 per-package directories, image installation, image artifact capture and
 image artifact restore are serialized with a per-output images lock, and
 the images file list is captured around the package image install phase.
-The host and staging artifacts are restored in order because the
-staging directory is nested inside the host per-package directory.
+Image installation uses +pkg-install-images-run+ to route through a locked
+recursive make target under per-package directories; serial builds expand
+directly to the regular install body. The host and staging artifacts are
+restored in order because the staging directory is nested inside the host
+per-package directory.
 
 Package signatures include +BR2_PER_PACKAGE_DIRECTORIES+ through the
 configuration hash. Cache entries produced by serial and
@@ -307,6 +336,13 @@ not mixed.
   architecture, OS, libc and compiler/linker versions. Differences in
   other host components, or in kernel version, are not detected; use a
   separate cache directory if those affect host package output.
+* Package build directories are not restored from the cache. Out-of-tree
+  kernel modules built with the kernel-module infrastructure use the
+  generated kbuild output installed in staging, so they build after a Linux
+  cache hit without restoring the Linux build directory. Packages that
+  invoke the kernel build directly instead of using the kernel-module
+  infrastructure and hard-code +$(LINUX_DIR)+ may still need to be adapted
+  to use +KBUILD_OUTPUT+.
 * The first build after enabling sstate-cache populates the cache and has
   no speed benefit. Benefits appear from the second build onwards.
 
@@ -341,8 +377,8 @@ dep host-openssl <sha256>
 Host package logs additionally contain a +section host-env+ block with
 the host environment fingerprint lines (+host-arch+, +host-system+,
 +os-id+, +os-version+, +libc+, +hostcc-version+, +hostcc-target+,
-+hostcxx-version+ and +hostld-version+) between the config and source
-sections.
++hostcxx-version+ and +hostld-version+) after the package-variable
++section and before the source section.
 
 Comparing the debug logs for two different hashes of the same package
 shows exactly which input changed between builds.
@@ -381,8 +417,8 @@ excluded-packages:
 The report lists cache manifests, artifacts and size, signature hash
 files, and the current build's hit, miss and excluded package counts with
 the corresponding package names and hashes. Pass +--summary+ to the
-script together with +--build-dir+ and +--cache-dir+ to print only the
-summary counts.
+script together with +--build-dir+ and +--cache-dir+ to suppress the
+per-package lists and keep only summary counts.
 
 [[sstate-cache-measurement]]
 ===== Measuring and benchmarking sstate-cache
@@ -413,7 +449,7 @@ sstate-filelist	<pkg>	<hash>	<ms>
 +sstate-capture+ rows are emitted when a cache miss publishes artifacts.
 +sstate-filelist+ rows are emitted when a cache hit reconstructs package
 file lists. Timings are in milliseconds and are only recorded when the
-corresponding phase ran; for example +restore_ms+ is zero on a miss.
+corresponding timing step ran; for example +restore_ms+ is zero on a miss.
 
 +sstate-stats.sh+ (and +make sstate-stats+) automatically reads the
 +timing log when it is present and aggregates the timing columns. The
@@ -535,8 +571,9 @@ $ support/scripts/sstate-bench-report.py \
     --compare previous-results/results.json
 ----
 
-The summary report starts with the Buildroot git commit (and a dirty-tree
-flag), date, cache and work directories, scenario list and CPU count.
+The summary report starts with the Buildroot git commit, date, work and
+cache directories, CPU count and scenario list.
+
 Benchmark runs in CI should preserve the results directory as a build
 artifact; the sstate cache directory may be reused between jobs to
 measure cross-job sharing, or kept isolated for reproducible comparisons.
@@ -566,10 +603,12 @@ $ support/scripts/sstate-bench-suite.py \
 The preflight step materializes each defconfig in a scratch output
 directory without building packages, reads +make show-info+ package
 metadata, and predicts shared package signatures using the same
-configuration exclusion rules as +compute-hash.sh+. It reports global configuration
-differences (for example toolchain or CPU target settings),
-package-local configuration differences, source
-or version differences, new packages and dependency effects.
+configuration exclusion rules as +compute-hash.sh+. It reports global
+configuration differences (for example toolchain or CPU target
+settings), package-local configuration differences, source or version
+differences, new packages and dependency effects. The prediction is an
+approximation of the real signature: it does not expand package recipe
+variables or recipe-referenced configuration options.
 
 In the default +--selection auto+ mode, the suite builds a similarity graph
 of candidate boards using predicted target hit percentages, forms

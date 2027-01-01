@@ -20,7 +20,7 @@
         <mxCell id="ttl6" value="Signature inputs" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="46" y="112" width="219" height="24" as="geometry" />
         </mxCell>
-        <mxCell id="bdy7" value="Package directory tree&#10;  recipes, patches, assets,&#10;  modes, symlinks, dirs&#10;Extra sources + kconfig/DTS&#10;Targeted .config +&#10;  BR2_EXTERNAL_* options&#10;external.mk + local.mk&#10;Local source or tarball&#10;Host env fingerprint&#10;  (host packages only)&#10;Dependency signatures&#10;(.sstate-hashes)" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="bdy7" value="Package directory tree&#10;  recipes, patches, assets,&#10;  modes, symlinks, dirs&#10;Extra sources + kconfig/DTS&#10;Config options (default all,&#10;  exclusions), recipe refs,&#10;package Make vars/jobserver&#10;external.mk + local.mk&#10;Local source or tarball&#10;Host env fingerprint&#10;  (host packages only)&#10;Dependency signatures&#10;(.sstate-hashes)" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=12;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="48" y="140" width="215" height="219" as="geometry" />
         </mxCell>
         <mxCell id="cp8" value="" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=#dae8fc;strokeColor=#6c8ebf;strokeWidth=1.5;" vertex="1" parent="1">
@@ -77,7 +77,7 @@
         <mxCell id="ttl25" value="manifest-verify" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=14;fontColor=#000000;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="763" y="122" width="134" height="24" as="geometry" />
         </mxCell>
-        <mxCell id="bdy26" value="expected phases&#10;required files&#10;artifact size" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=11;fontColor=#000000;" vertex="1" parent="1">
+        <mxCell id="bdy26" value="expected locations&#10;required files&#10;artifact size" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=top;whiteSpace=wrap;fontSize=11;fontColor=#000000;" vertex="1" parent="1">
           <mxGeometry x="765" y="150" width="130" height="49" as="geometry" />
         </mxCell>
         <mxCell id="dec27" value="Valid&#10;entry?" style="rhombus;whiteSpace=wrap;html=0;fontSize=13;fontStyle=1;fillColor=#fff2cc;strokeColor=#d6b656;strokeWidth=2;" vertex="1" parent="1">
