@@ -470,6 +470,49 @@ config BR2_CCACHE_USE_BASEDIR
 
 endif
 
+config BR2_SSTATE_CACHE
+	bool "Enable shared state cache (sstate)"
+	depends on !BR2_PER_PACKAGE_DIRECTORIES
+	help
+	  This option enables a Yocto-style shared state cache (sstate).
+	  When enabled, Buildroot will compute a state signature for each
+	  package and cache its install output as compressed tarballs.
+	  On subsequent builds with matching signatures, the configure,
+	  build and install steps are skipped, and the cached install files
+	  are restored directly.
+
+	  Source extraction and patching still run for every package, since
+	  some package infrastructures need the extracted source tree even
+	  when the configure, build and install steps are skipped.
+
+	  This feature relies on Buildroot's existing per-package file-list
+	  tracking (pkg_size_before/pkg_size_after) to determine which files
+	  belong to each package.
+
+	  Changing a package recipe, patches, relevant configuration,
+	  source or dependency state invalidates the cache for the affected
+	  packages and triggers a rebuild.
+
+if BR2_SSTATE_CACHE
+
+config BR2_SSTATE_CACHE_DIR
+	string "Shared state cache location"
+	default "$(HOME)/.buildroot-sstate-cache"
+	help
+	  Where Buildroot should store the shared state cache artifacts
+	  (compressed tarballs of per-package install output).
+
+	  If the Linux shell environment has defined the BR2_SSTATE_CACHE_DIR
+	  environment variable, then this overrides this configuration item.
+
+	  Debug logs of package state signatures are stored in a
+	  'hashes' subdirectory within this location.
+
+	  To share the cache across build machines, set this to a network
+	  filesystem path (e.g. /nfs/shared/sstate-cache).
+
+endif
+
 config BR2_ENABLE_DEBUG
 	bool "build packages with debugging symbols"
 	help

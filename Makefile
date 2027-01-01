@@ -207,6 +207,12 @@ ifneq ($(BR2_CCACHE_DIR),)
 BR_CACHE_DIR := $(BR2_CCACHE_DIR)
 endif
 
+# Same for the shared state cache directory: remember an environment or
+# command-line override before .config is included.
+ifneq ($(BR2_SSTATE_CACHE_DIR),)
+SSTATE_DIR := $(BR2_SSTATE_CACHE_DIR)
+endif
+
 # Need that early, before we scan packages
 # Avoids doing the $(or...) everytime
 BR_GRAPH_OUT := $(or $(BR2_GRAPH_OUT),pdf)
@@ -500,6 +506,17 @@ export TARGET_DIR
 export STAGING_DIR
 export HOST_DIR
 export BINARIES_DIR
+
+# Use the configured shared state cache path. The per-build state hash
+# directory holds the dependency signatures of the current build and is
+# deliberately separate from the shared cache hashes directory.
+SSTATE_DIR ?= $(or $(call qstrip,$(BR2_SSTATE_CACHE_DIR)),$(HOME)/.buildroot-sstate-cache)
+SSTATE_HASH_DIR ?= $(SSTATE_DIR)/hashes
+SSTATE_STATE_DIR ?= $(BUILD_DIR)/.sstate-hashes
+
+export SSTATE_DIR
+export SSTATE_HASH_DIR
+export SSTATE_STATE_DIR
 export BASE_DIR
 
 ################################################################################
