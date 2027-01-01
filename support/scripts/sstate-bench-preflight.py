@@ -4,7 +4,7 @@
 # Materializes each selected Buildroot defconfig in a scratch output
 # directory (without building packages), extracts its package graph via
 # `make show-info`, and predicts cache sharing between variants using the
-# same targeted Buildroot configuration rules as compute-hash.sh.
+# same Buildroot configuration exclusion rules as compute-hash.sh.
 #
 # Uses only the Python standard library.
 
@@ -18,35 +18,15 @@ import subprocess
 import sys
 
 
-CONFIG_KEY_PREFIXES = [
-    "BR2_ARCH=",
-    "BR2_ENDIAN=",
-    "BR2_BINFMT_",
-    "BR2_GCC_",
-    "BR2_BINUTILS_",
-    "BR2_EXTRA_GCC_CONFIG_OPTIONS=",
-    "BR2_EXTRA_BINUTILS_CONFIG_OPTIONS=",
-    "BR2_TOOLCHAIN_BUILDROOT_",
-    "BR2_TOOLCHAIN_EXTERNAL_",
-    "BR2_TOOLCHAIN_USES_",
-    "BR2_TOOLCHAIN_HEADERS_",
-    "BR2_KERNEL_HEADERS_",
-    "BR2_OPTIMIZE_",
-    "BR2_PIC_PIE",
-    "BR2_SSP_",
-    "BR2_FORTIFY_",
-    "BR2_RELRO_",
-    "BR2_SHARED_LIBS",
-    "BR2_SHARED_STATIC_LIBS",
-    "BR2_STATIC_LIBS",
-    "BR2_ENABLE_DEBUG",
-    "BR2_DEBUG_",
-    "BR2_STRIP_",
-    "BR2_INIT_",
-    "BR2_REPRODUCIBLE",
-    "BR2_PER_PACKAGE_DIRECTORIES",
-    "BR2_TARGET_OPTIMIZATION=",
-    "BR2_EXTERNAL_",
+CONFIG_EXCLUDE_PREFIXES = [
+    "BR2_PACKAGE_",
+    "BR2_TARGET_",
+    "BR2_ROOTFS_",
+    "BR2_GLOBAL_PATCH_DIR=",
+    "BR2_SSTATE_CACHE=",
+    "BR2_SSTATE_CACHE_DIR=",
+    "BR2_DL_DIR=",
+    "BR2_CCACHE_DIR=",
 ]
 EXTERNAL_PATH_RE = re.compile(r'^BR2_EXTERNAL_[A-Za-z0-9_]+_(PATH|DESC)=')
 
@@ -108,7 +88,13 @@ def read_assignments(path):
 
 
 def matches_global(line):
-    return any(line.startswith(prefix) for prefix in CONFIG_KEY_PREFIXES)
+    if line.startswith("BR2_TARGET_OPTIMIZATION="):
+        return True
+    if any(line.startswith(prefix) for prefix in CONFIG_EXCLUDE_PREFIXES):
+        return False
+    if EXTERNAL_PATH_RE.match(line):
+        return False
+    return line.startswith("BR2_")
 
 
 def package_token(pkg):
