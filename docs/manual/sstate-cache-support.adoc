@@ -18,10 +18,11 @@ sstate-cache support is enabled with +Enable shared state cache (sstate)+
 in +Build options+. When enabled, Buildroot will:
 
 * Compute a deterministic state signature (SHA256) for each package,
-  based on its recipe, patches, extra referenced files, a targeted subset
-  of the Buildroot configuration, its source, and the state signatures of
-  all its recursive dependencies. For host packages, the signature also
-  includes a fingerprint of the host build environment.
+  based on its recipe, patches, extra referenced files, the Buildroot
+  configuration (with package/target selection and path-only options
+  excluded), options referenced by the package recipe, its source, and the
+  state signatures of all its recursive dependencies. For host packages,
+  the signature also includes a fingerprint of the host build environment.
 * On the first build (cache miss): capture the files installed by the
   package into the target, staging, host and images directories, along
   with a completion manifest, and store them in the cache directory.
@@ -40,7 +41,8 @@ different +O=+ output directories. The +BR2_SSTATE_CACHE_DIR+ environment
 variable can be used to override the configured cache location at build
 time, which is convenient for CI builds.
 
-If you want to get rid of the entire cache, simply remove this directory.
+If you want to get rid of the cache, simply remove this directory or use
+a new cache location.
 
 [[sstate-cache-signatures]]
 ===== How state signatures are computed
@@ -61,13 +63,14 @@ signature from the following inputs:
   files and fragments, custom DTS files, the kernel custom logo, and
   files declared through +<PKG>_EXTRA_SOURCES+ (or the legacy
   +<PKG>_SSTATE_EXTRA_FILES+ alias)
-. A targeted subset of Buildroot configuration variables that affect
-  binary build output (architecture, compiler and toolchain settings,
-  optimization and hardening options, debug/strip settings, init system,
-  etc.), plus non-path +BR2_EXTERNAL_*+ options.
-  Package-specific configuration options are matched using the package
-  name, so adding or removing unrelated packages does not invalidate the
-  cache.
+. Buildroot configuration options, hashed by default with explicit
+  exclusions for package/target/rootfs selections and path-only options
+  (such as +BR2_GLOBAL_PATCH_DIR+ and external tree paths). Package-specific
+  options are matched using the package name, and options referenced by
+  package recipe files (for example a conditional using an option that is
+  only a runtime dependency) are hashed explicitly, so adding or removing
+  unrelated packages does not invalidate the cache while recipe-affecting
+  options do.
 . The source tarball and extra downloads, the content of a local
   +SITE_METHOD=local+ source tree, or an override source tree for unit
   testing of the hash helper
@@ -104,8 +107,8 @@ Buildroot creates one tarball per install destination:
 * +<pkg>-<hash>-images.tar.gz+: files installed to the images directory
   (kernel, bootloaders, firmware, device trees)
 
-Phases with no installed files still get a valid empty tarball so that
-every manifest is complete. A completion manifest
+Installation locations with no installed files still get a valid empty
+tarball so that every manifest is complete. A completion manifest
 (+<pkg>-<hash>.manifest+) is published only after all four tarballs have
 been written. It records the artifact checksums and sizes, the origin
 output directory paths used for relocation, and any files deleted from
@@ -127,8 +130,9 @@ image::sstate-cache-cache-miss.svg[Cache miss flow, artifact capture and cache d
 [[sstate-cache-cross-directory]]
 ===== Cache hit flow and cross-output relocation
 
-On a cache hit, Buildroot restores the four phase tarballs (in parallel
-in serial mode, or in host/staging/target/images order with per-package
+On a cache hit, Buildroot restores the four installation-location
+tarballs through +sstate-artifacts.sh restore+ (in parallel in serial
+mode, or in host/staging/target/images order with per-package
 directories), applies the recorded deletions, relocates embedded output
 paths and marks the package as restored. The configure, build and install steps,
 post-install fixups and size scans are skipped. The download, extract and
@@ -270,11 +274,11 @@ Because +BINARIES_DIR+ remains shared between packages even with
 per-package directories, image installation, image artifact capture and
 image artifact restore are serialized with a per-output images lock, and
 the images file list is captured around the package image install phase.
-The host and staging phase artifacts are restored in order because the
+The host and staging artifacts are restored in order because the
 staging directory is nested inside the host per-package directory.
 
 Package signatures include +BR2_PER_PACKAGE_DIRECTORIES+ through the
-targeted configuration hash. Cache entries produced by serial and
+configuration hash. Cache entries produced by serial and
 per-package-directory builds therefore have different signatures and are
 not mixed.
 
@@ -314,7 +318,7 @@ from cache (cache hit), inspect the debug log file:
 
 ----
 $ cat ~/.buildroot-sstate-cache/hashes/linux-<hash>.log
-schema sstate-hash-v8
+schema sstate-hash-v10
 section package-dir
 file boot/linux/linux.mk 644 <sha256>
 ...
@@ -324,6 +328,8 @@ section extra-files
 file ... <sha256>
 section config
 BR2_ARCH="aarch64"
+...
+section package-config-refs
 ...
 section source
 source linux-6.12.80.tar.xz <sha256>
@@ -559,8 +565,8 @@ $ support/scripts/sstate-bench-suite.py \
 
 The preflight step materializes each defconfig in a scratch output
 directory without building packages, reads +make show-info+ package
-metadata, and predicts shared package signatures using the same targeted
-configuration rules as +compute-hash.sh+. It reports global configuration
+metadata, and predicts shared package signatures using the same
+configuration exclusion rules as +compute-hash.sh+. It reports global configuration
 differences (for example toolchain or CPU target settings),
 package-local configuration differences, source
 or version differences, new packages and dependency effects.
